@@ -70,6 +70,29 @@
             </button>
         </div>
         
+        <!-- Partida con puntaje (opcional) -->
+        <details id="gameSetup" class="bg-gray-800 rounded-2xl shadow-lg border border-gray-700">
+            <summary id="gameSetupSummary" class="p-6 cursor-pointer text-xl font-bold text-gray-300 rounded-2xl focus:outline-none focus-visible:ring-4 focus-visible:ring-cyan-500/50">Partida con puntaje</summary>
+            <form id="gameSetupForm" class="p-6 pt-0 space-y-4">
+                <p class="text-sm text-gray-400">En cada ronda, todos eligen por turnos el nombre del lugar entre hasta cuatro opciones de tu lista. Cada acierto vale un punto. Solo participan las ubicaciones con nombre.</p>
+                <p id="gameSetupMessage" role="alert" class="hidden text-sm font-medium text-amber-300"></p>
+                <div class="flex flex-col sm:flex-row gap-4">
+                    <div class="flex-1">
+                        <label for="playersInput" class="block text-sm font-medium text-gray-300 mb-1">Jugadores, separados por comas</label>
+                        <input id="playersInput" type="text" autocomplete="off" placeholder="Jugador 1, Jugador 2" class="w-full bg-gray-900 border border-gray-600 rounded-lg p-3 text-gray-200 focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 transition">
+                    </div>
+                    <div class="sm:w-32">
+                        <label for="roundsInput" class="block text-sm font-medium text-gray-300 mb-1">Rondas</label>
+                        <input id="roundsInput" type="number" inputmode="numeric" min="1" step="1" value="5" required autocomplete="off" class="w-full bg-gray-900 border border-gray-600 rounded-lg p-3 text-gray-200 focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 transition">
+                    </div>
+                </div>
+                <p class="text-xs text-gray-400">La partida no se guarda: si recargas o cierras la página, se pierden los puntos.</p>
+                <button id="startGameButton" type="submit" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-3 px-4 rounded-lg transition focus:outline-none focus:ring-4 focus:ring-cyan-500/50 shadow-lg">
+                    Empezar partida
+                </button>
+            </form>
+        </details>
+
         <!-- Sección de URL Seleccionada -->
         <div id="urlDisplayContainer" class="bg-gray-800 p-4 rounded-2xl shadow-lg border border-gray-700 hidden">
             <p class="text-sm font-medium text-gray-300">URL seleccionada aleatoriamente:</p>
@@ -95,6 +118,32 @@
             </button>
         </div>
         
+        <!-- Ronda actual y puntajes de la partida -->
+        <section id="gamePanel" aria-labelledby="gameHeading" class="hidden bg-gray-800 p-4 sm:p-6 rounded-2xl shadow-lg border border-gray-700 space-y-4">
+            <div>
+                <h2 id="gameHeading" tabindex="-1" class="text-xl font-bold text-cyan-400 break-words focus:outline-none"></h2>
+                <p id="gameDetail" class="text-sm text-gray-400"></p>
+            </div>
+            <form id="guessForm" autocomplete="off" class="space-y-4">
+                <fieldset class="min-w-0">
+                    <legend class="text-sm font-medium text-gray-300 mb-2">¿Qué lugar es?</legend>
+                    <div id="guessOptions" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                </fieldset>
+                <button type="submit" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-3 px-4 rounded-lg transition focus:outline-none focus:ring-4 focus:ring-cyan-500/50 shadow-lg">
+                    Confirmar respuesta
+                </button>
+            </form>
+            <table id="scoreTable" class="hidden w-full table-fixed text-sm text-gray-200">
+                <caption class="sr-only">Puntajes de la partida</caption>
+                <thead class="text-gray-400"><tr id="scoreHead"></tr></thead>
+                <tbody id="scoreRows"></tbody>
+            </table>
+            <button id="nextRoundButton" type="button" class="hidden w-full bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-3 px-4 rounded-lg transition focus:outline-none focus:ring-4 focus:ring-cyan-500/50 shadow-lg"></button>
+            <button id="endGameButton" type="button" class="w-full sm:w-auto bg-gray-700 hover:bg-gray-600 text-white text-sm font-bold py-2 px-4 rounded-lg transition focus:outline-none focus:ring-4 focus:ring-gray-500/50 shadow-lg">
+                Terminar partida
+            </button>
+        </section>
+
         <!-- Sección de control del nombre -->
         <div class="flex flex-col sm:flex-row items-center justify-center sm:space-x-4 space-y-4 sm:space-y-0">
             <button id="showNameButton" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-3 px-4 rounded-lg transition-transform transform hover:scale-105 focus:outline-none focus:ring-4 focus:ring-gray-500/50 shadow-lg w-full sm:w-auto">

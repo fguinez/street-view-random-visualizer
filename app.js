@@ -3,6 +3,7 @@
 const UNNAMED_LOCATION_LABEL = 'Nombre no disponible';
 const GOOGLE_MAPS_HOSTS = ['www.google.com', 'google.com', 'maps.google.com'];
 const STORAGE_KEY = 'street-view-random-visualizer';
+const MAX_GUESS_OPTIONS = 4;
 
 class StreetViewApp {
     constructor() {
@@ -13,6 +14,7 @@ class StreetViewApp {
         this.isCurrentLocationInHistory = false;
         this.locationHistory = [];
         this.avoidDuplicates = false;
+        this.game = null;
 
         // Fantasy name generation data
         this.fantasyAdjectives = [
@@ -63,7 +65,24 @@ class StreetViewApp {
             avoidDuplicatesToggle: document.getElementById('avoid-duplicates-toggle'),
             formHeader: document.getElementById('formHeader'),
             formContent: document.getElementById('formContent'),
-            toggleArrow: document.getElementById('toggleArrow')
+            toggleArrow: document.getElementById('toggleArrow'),
+            inputFormContainer: document.getElementById('inputFormContainer'),
+            gameSetup: document.getElementById('gameSetup'),
+            gameSetupForm: document.getElementById('gameSetupForm'),
+            gameSetupMessage: document.getElementById('gameSetupMessage'),
+            playersInput: document.getElementById('playersInput'),
+            roundsInput: document.getElementById('roundsInput'),
+            gameSetupSummary: document.getElementById('gameSetupSummary'),
+            gamePanel: document.getElementById('gamePanel'),
+            gameHeading: document.getElementById('gameHeading'),
+            gameDetail: document.getElementById('gameDetail'),
+            guessForm: document.getElementById('guessForm'),
+            guessOptions: document.getElementById('guessOptions'),
+            scoreTable: document.getElementById('scoreTable'),
+            scoreHead: document.getElementById('scoreHead'),
+            scoreRows: document.getElementById('scoreRows'),
+            nextRoundButton: document.getElementById('nextRoundButton'),
+            endGameButton: document.getElementById('endGameButton')
         };
     }
 
@@ -83,6 +102,22 @@ class StreetViewApp {
         });
         this.elements.urlsTextarea.addEventListener('input', () => this.saveList());
         this.elements.clearSettingsButton.addEventListener('click', () => this.clearSettings());
+
+        // Guess mode
+        this.elements.gameSetupForm.addEventListener('submit', (event) => {
+            event.preventDefault();
+            this.startGame();
+        });
+        this.elements.guessForm.addEventListener('submit', (event) => {
+            event.preventDefault();
+            this.submitGuess();
+        });
+        this.elements.nextRoundButton.addEventListener('click', (event) => {
+            // The second click of a double click on another button must not skip the answer
+            if (event.detail > 1) return;
+            this.advanceGame();
+        });
+        this.elements.endGameButton.addEventListener('click', () => this.endGameEarly());
 
         // Another tab erased the stored settings (key is null when it erased the whole storage)
         window.addEventListener('storage', ({ key, newValue }) => {
@@ -386,12 +421,14 @@ class StreetViewApp {
         this.elements.selectedRealNameElement.textContent = this.currentLocationRealName;
         this.elements.nameDisplay.classList.remove('hidden');
         
-        // Launch confetti
-        confetti({
-            particleCount: 100,
-            spread: 70,
-            origin: { y: 0.6 }
-        });
+        // Launch confetti, unless its script did not load
+        if (typeof confetti === 'function') {
+            confetti({
+                particleCount: 100,
+                spread: 70,
+                origin: { y: 0.6 }
+            });
+        }
 
         // Remove zoom
         this.elements.streetViewFrame.classList.remove('zoomed-view');
@@ -476,6 +513,324 @@ class StreetViewApp {
         this.elements.nameDisplay.classList.remove('hidden');
         this.elements.streetViewFrame.classList.remove('zoomed-view');
         this.elements.streetViewFrame.classList.add('unzoomed-view');
+    }
+
+    /** Names that look the same on screen get the same key; names without visible characters get an empty one. */
+    getNameKey(name) {
+        return name
+            .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+            .normalize('NFKC')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+    }
+
+    /** Returns the locations a guess can be scored on: one name per place and one spelling per name. */
+    getPlayableLocations(locations) {
+        const names = new Map();
+        const playable = new Map();
+
+        locations.forEach(({ url, name, isNamed }) => {
+            const key = this.getNameKey(name);
+            // The same embed can be written with another Google domain or encoding
+            const place = new URL(url).searchParams.get('pb') || url;
+            if (!isNamed || key === '' || playable.has(place)) return;
+            if (!names.has(key)) names.set(key, name);
+            playable.set(place, { url, name: names.get(key), isNamed });
+        });
+        return [...playable.values()];
+    }
+
+    shuffle(items) {
+        const shuffled = [...items];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        return shuffled;
+    }
+
+    /** Names that can no longer be the answer only fill the gaps, because players could rule them out. */
+    createGuessOptions(answer, names, remaining) {
+        const isPossible = name => remaining.some(loc => loc.name === name);
+        const wrongNames = this.shuffle(names.filter(name => name !== answer))
+            .sort((a, b) => isPossible(b) - isPossible(a));
+        return this.shuffle([answer, ...wrongNames.slice(0, MAX_GUESS_OPTIONS - 1)]);
+    }
+
+    readPlayers() {
+        const players = this.elements.playersInput.value.split(',').map(name => name.trim()).filter(name => this.getNameKey(name) !== '');
+        return players.length > 0 ? players : ['Jugador 1'];
+    }
+
+    showGameSetupMessage(message) {
+        this.elements.gameSetupMessage.textContent = message;
+        this.elements.gameSetupMessage.classList.remove('hidden');
+    }
+
+    startGame() {
+        if (this.game) return;
+        this.elements.gameSetupMessage.classList.add('hidden');
+
+        const urlsInput = this.elements.urlsTextarea.value;
+        const allLocations = this.parseLocationData(urlsInput);
+        if (allLocations.length === 0) {
+            this.resetLocationState();
+            this.showEmptyListMessage(urlsInput);
+            return;
+        }
+
+        const playable = this.getPlayableLocations(allLocations);
+        const names = [...new Set(playable.map(loc => loc.name))];
+        if (names.length < 2) {
+            this.showGameSetupMessage("Para jugar con puntaje, la lista necesita al menos dos nombres distintos. Puedes seguir jugando sin puntaje con 'Mostrar Ubicación Aleatoria'.");
+            return;
+        }
+
+        const remaining = this.filterAvailableLocations(playable);
+        if (remaining.length === 0) {
+            this.showGameSetupMessage("Ya se revelaron todas las ubicaciones con nombre. Desactiva 'Evitar repeticiones' o agrega nuevas ubicaciones.");
+            return;
+        }
+
+        const players = this.readPlayers();
+        if (new Set(players.map(name => this.getNameKey(name))).size < players.length) {
+            this.showGameSetupMessage('Hay jugadores con el mismo nombre. Usa un nombre distinto para cada uno.');
+            this.elements.playersInput.focus();
+            return;
+        }
+
+        const requestedRounds = Math.max(1, Math.floor(Number(this.elements.roundsInput.value)) || 1);
+        this.game = {
+            players,
+            names,
+            remaining,
+            requestedRounds,
+            // The last place left would have no other possible name next to it
+            totalRounds: Math.min(requestedRounds, Math.max(1, remaining.length - 1)),
+            rounds: [],
+            isFinished: false
+        };
+        this.elements.inputFormContainer.classList.add('hidden');
+        this.elements.gameSetup.classList.add('hidden');
+        this.elements.showNameButton.classList.add('hidden');
+        this.elements.listMessage.classList.add('hidden');
+        this.elements.gamePanel.classList.remove('hidden');
+        this.startRound();
+    }
+
+    startRound() {
+        const { game } = this;
+        const group = this.selectLocationGroupByProbability(this.groupLocationsByName(game.remaining));
+        const location = this.selectRandomLocationFromGroup(group);
+        game.remaining = game.remaining.filter(loc => loc !== location);
+        game.rounds.push({
+            answer: location.name,
+            options: this.createGuessOptions(location.name, game.names, game.remaining),
+            guesses: new Map(),
+            isRevealed: false
+        });
+
+        this.resetLocationState();
+        this.setCurrentLocation(location, this.generateConsistentFantasyName(location.url));
+        this.hideAnswerClues();
+        this.showLocationInNewFrame(location.url);
+        this.renderTurn();
+        this.elements.streetViewContainer.scrollIntoView({ block: 'start' });
+    }
+
+    /** The URL can hold the place, and the fantasy name matches the one in the history if it was revealed before. */
+    hideAnswerClues() {
+        this.elements.urlDisplayContainer.classList.add('hidden');
+        this.elements.selectedUrlElement.replaceChildren();
+        this.elements.historySection.classList.add('hidden');
+    }
+
+    /** A new iframe adds no browser history, so the Back button cannot swap the place being guessed. */
+    showLocationInNewFrame(url) {
+        const frame = this.elements.streetViewFrame.cloneNode();
+        frame.src = url;
+        frame.classList.remove('hidden');
+        this.elements.streetViewFrame.replaceWith(frame);
+        this.elements.streetViewFrame = frame;
+        this.elements.placeholder.classList.add('hidden');
+    }
+
+    getCurrentRound() {
+        return this.game.rounds[this.game.rounds.length - 1];
+    }
+
+    /** A different player starts each round, because whoever goes later can see the earlier guesses. */
+    getCurrentPlayer() {
+        const { players, rounds } = this.game;
+        return players[(rounds.length - 1 + this.getCurrentRound().guesses.size) % players.length];
+    }
+
+    renderTurn() {
+        const { rounds, requestedRounds, totalRounds } = this.game;
+        this.elements.gameHeading.textContent = `Ronda ${rounds.length} de ${totalRounds}: turno de ${this.getCurrentPlayer()}`;
+        this.elements.gameDetail.textContent = totalRounds < requestedRounds
+            ? `La lista alcanza para ${totalRounds} ${totalRounds === 1 ? 'ronda' : 'rondas'}.`
+            : '';
+
+        this.guessInputs = [];
+        this.elements.guessOptions.replaceChildren(
+            ...this.getCurrentRound().options.map(name => this.createGuessOption(name)));
+        this.elements.guessForm.classList.remove('hidden');
+        this.elements.scoreTable.classList.add('hidden');
+        this.elements.nextRoundButton.classList.add('hidden');
+        this.elements.endGameButton.classList.remove('hidden');
+        // The first turn keeps the map in view; later ones make sure the player's name is visible
+        this.elements.gameHeading.focus({ preventScroll: this.getCurrentRound().guesses.size === 0 });
+    }
+
+    createGuessOption(name) {
+        const input = document.createElement('input');
+        input.type = 'radio';
+        input.name = 'guess';
+        input.required = true;
+        input.className = 'w-5 h-5 shrink-0 accent-cyan-500';
+        this.guessInputs.push(input);
+
+        const text = document.createElement('span');
+        text.className = 'min-w-0 break-words';
+        text.textContent = name;
+
+        const label = document.createElement('label');
+        label.className = 'guess-option flex items-center gap-3 bg-gray-900 border border-gray-600 rounded-lg p-3 cursor-pointer hover:border-cyan-500 transition';
+        label.append(input, text);
+        return label;
+    }
+
+    submitGuess() {
+        if (!this.game || this.game.isFinished) return;
+        const round = this.getCurrentRound();
+        const guess = round.options[this.guessInputs.findIndex(input => input.checked)];
+        if (round.isRevealed || guess === undefined) return;
+
+        round.guesses.set(this.getCurrentPlayer(), guess);
+        if (round.guesses.size < this.game.players.length) {
+            this.renderTurn();
+        } else {
+            this.revealRound(round);
+        }
+    }
+
+    /** Counts the points from the revealed rounds, so no action can add the same point twice. */
+    getScore(player) {
+        return this.game.rounds.filter(round => round.isRevealed && round.guesses.get(player) === round.answer).length;
+    }
+
+    revealRound(round) {
+        const { players, rounds, totalRounds } = this.game;
+        round.isRevealed = true;
+
+        this.elements.gameHeading.textContent = `Ronda ${rounds.length} de ${totalRounds}: la respuesta es ${round.answer}`;
+        this.elements.gameDetail.textContent = '';
+        this.renderScores(['Jugador', 'Eligió', 'Puntos'], players.map(player => {
+            const guess = round.guesses.get(player);
+            return [player, `${guess === round.answer ? '✅ Acertó' : '❌ Falló'}: ${guess}`, this.getScore(player)];
+        }));
+        this.elements.guessForm.classList.add('hidden');
+        this.elements.nextRoundButton.textContent = rounds.length < totalRounds ? 'Siguiente ronda' : 'Ver resultados';
+        this.elements.nextRoundButton.classList.remove('hidden');
+
+        this.renderSelectedUrl();
+        this.elements.urlDisplayContainer.classList.remove('hidden');
+        this.elements.gameHeading.focus();
+        this.revealLocationName();
+        this.elements.nameDisplay.classList.add('hidden');
+    }
+
+    renderScores(headers, rows) {
+        const createCell = (tagName, text) => {
+            const cell = document.createElement(tagName);
+            cell.className = 'p-2 text-left align-top break-words';
+            cell.textContent = String(text);
+            return cell;
+        };
+        this.elements.scoreHead.replaceChildren(...headers.map(header => {
+            const cell = createCell('th', header);
+            cell.scope = 'col';
+            return cell;
+        }));
+        this.elements.scoreRows.replaceChildren(...rows.map(values => {
+            const row = document.createElement('tr');
+            row.className = 'border-t border-gray-700';
+            row.append(...values.map(value => createCell('td', value)));
+            return row;
+        }));
+        this.elements.scoreTable.classList.remove('hidden');
+    }
+
+    advanceGame() {
+        if (!this.game) return;
+        if (this.game.isFinished) {
+            this.closeGame();
+        } else if (this.getCurrentRound().isRevealed) {
+            if (this.game.rounds.length < this.game.totalRounds) {
+                this.startRound();
+            } else {
+                this.showResults();
+            }
+        }
+    }
+
+    endGameEarly() {
+        if (!this.game || this.game.isFinished) return;
+        if (!confirm('¿Terminar la partida? Solo cuentan las rondas con la respuesta revelada.')) return;
+
+        if (!this.getCurrentRound().isRevealed) {
+            this.game.rounds.pop();
+            this.resetLocationState();
+            this.elements.streetViewFrame.classList.add('hidden');
+            this.elements.placeholder.textContent = 'La ubicación aleatoria de Street View aparecerá aquí.';
+            this.elements.placeholder.classList.remove('hidden');
+        }
+        if (this.game.rounds.length > 0) {
+            this.showResults();
+        } else {
+            this.closeGame();
+        }
+    }
+
+    showResults() {
+        this.game.isFinished = true;
+        const { rounds, totalRounds } = this.game;
+        const scores = this.game.players
+            .map(player => ({ player, score: this.getScore(player) }))
+            .sort((a, b) => b.score - a.score);
+
+        this.elements.gameHeading.textContent = this.describeWinners(scores);
+        this.elements.gameDetail.textContent = `Rondas jugadas: ${rounds.length} de ${totalRounds}.`;
+        this.renderScores(['Puesto', 'Jugador', 'Puntos'], scores.map(({ player, score }) =>
+            [scores.findIndex(other => other.score === score) + 1, player, score]));
+        this.elements.guessForm.classList.add('hidden');
+        this.elements.endGameButton.classList.add('hidden');
+        this.elements.nextRoundButton.textContent = 'Cerrar resultados';
+        this.elements.nextRoundButton.classList.remove('hidden');
+        this.updateHistoryDisplay();
+        this.elements.gameHeading.focus();
+    }
+
+    describeWinners(scores) {
+        const best = scores[0].score;
+        const winners = scores.filter(({ score }) => score === best).map(({ player }) => player);
+        if (scores.length === 1) return `Resultado de ${winners[0]}`;
+        if (best === 0) return 'Nadie acertó';
+        return winners.length === 1 ? `Ganó ${winners[0]}` : `Empate: ${winners.join(', ')}`;
+    }
+
+    /** Returns to the mode without score. */
+    closeGame() {
+        this.game = null;
+        this.elements.gamePanel.classList.add('hidden');
+        this.elements.inputFormContainer.classList.remove('hidden');
+        this.elements.gameSetup.classList.remove('hidden');
+        this.elements.showNameButton.classList.remove('hidden');
+        this.updateHistoryDisplay();
+        // Not the start button: a held Enter would start another game
+        this.elements.gameSetupSummary.focus();
     }
 
     toggleFullscreen() {
