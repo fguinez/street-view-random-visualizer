@@ -5,7 +5,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const APP_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const PAGE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const EMBED = 'https://www.google.com/maps/embed?pb=';
+const STORAGE_KEY = 'street-view-random-visualizer';
 const HTML_NAME = '<img src=x onerror=alert(1)>';
 
 /** Minimal DOM element: text is stored as text, and any markup written to innerHTML is kept to assert on. */
@@ -16,6 +18,7 @@ class FakeElement {
         this.listeners = {};
         this.innerHTML = '';
         this.value = '';
+        this.checked = false;
         this.focused = false;
         this.classes = new Set();
         this.classList = {
@@ -64,8 +67,29 @@ class FakeElement {
     }
 }
 
+/** In-memory localStorage that survives as long as the test keeps it, like the browser's does across reloads. */
+function fakeStorage(saved) {
+    const items = new Map(saved === undefined ? [] : [[STORAGE_KEY, saved]]);
+    return {
+        items,
+        getItem: key => items.get(key) ?? null,
+        setItem: (key, value) => items.set(key, String(value)),
+        removeItem: key => items.delete(key),
+    };
+}
+
+function type(elements, list) {
+    elements.urls.value = list;
+    elements.urls.listeners.input();
+}
+
+function toggleAvoidDuplicates(elements, checked) {
+    elements['avoid-duplicates-toggle'].checked = checked;
+    elements['avoid-duplicates-toggle'].listeners.change({ target: { checked } });
+}
+
 /** Loads app.js as the browser does (a classic script) and starts the app on a fake page. */
-function startApp({ list = '', random = () => 0 } = {}) {
+function startApp({ list = '', random = () => 0, storage = fakeStorage(), confirm = () => true } = {}) {
     const elements = {};
     const math = Object.create(Math, { random: { value: random } });
     const document = {
@@ -74,13 +98,15 @@ function startApp({ list = '', random = () => 0 } = {}) {
         getElementById: id => (elements[id] ??= new FakeElement()),
         querySelectorAll: () => [],
     };
-    const context = vm.createContext({ document, URL, Math: math, confetti() {}, setTimeout() {} });
+    const context = vm.createContext({ document, URL, Math: math, confirm, confetti() {}, setTimeout() {} });
+    Object.defineProperty(context, 'localStorage', { get: typeof storage === 'function' ? storage : () => storage });
     const StreetViewApp = vm.runInContext(`${APP_SOURCE}\nStreetViewApp;`, context);
 
     document.getElementById('formContent').classList.add('collapsed');
     document.getElementById('streetViewFrame').classList.add('hidden');
-    document.getElementById('urls').value = list;
-    return { app: new StreetViewApp(), elements };
+    const app = new StreetViewApp();
+    if (list) document.getElementById('urls').value = list;
+    return { app, elements };
 }
 
 /** Counts how often each URL is drawn when Math.random sweeps [0, 1) evenly for both picks. */
@@ -141,7 +167,7 @@ test('a list without valid URLs says so and opens the settings panel', () => {
 
 test('an exhausted list still says every location was explored', () => {
     const { elements } = startApp({ list: `${EMBED}a,Casa` });
-    elements['avoid-duplicates-toggle'].listeners.change({ target: { checked: true } });
+    toggleAvoidDuplicates(elements, true);
     elements.randomButton.click();
     elements.showNameButton.click();
 
@@ -321,4 +347,190 @@ test('an unnamed location can be revealed', () => {
     elements.showNameButton.click();
 
     assert.equal(elements.selectedRealName.textContent, 'Nombre no disponible');
+});
+
+test('the list and "Evitar repeticiones" are restored on the next visit', () => {
+    const storage = fakeStorage();
+    const list = `${EMBED}a,Casa\nlínea a medio escribir\n`;
+    const { elements: firstVisit } = startApp({ storage });
+    type(firstVisit, list);
+    toggleAvoidDuplicates(firstVisit, true);
+
+    const { app, elements } = startApp({ storage });
+
+    assert.equal(elements.urls.value, list);
+    assert.equal(elements['avoid-duplicates-toggle'].checked, true);
+    assert.equal(app.avoidDuplicates, true);
+});
+
+test('an emptied list stays empty on the next visit', () => {
+    const storage = fakeStorage();
+    const { elements: firstVisit } = startApp({ storage });
+    type(firstVisit, `${EMBED}a,Casa`);
+    type(firstVisit, '');
+
+    const { elements } = startApp({ storage });
+    elements.randomButton.click();
+
+    assert.equal(elements.urls.value, '');
+    assert.match(elements.placeholder.textContent, /Aún no hay ubicaciones/);
+});
+
+test('drawn locations are not remembered, so every location is available again', () => {
+    const storage = fakeStorage();
+    const { elements: firstVisit } = startApp({ storage });
+    type(firstVisit, `${EMBED}a,Casa`);
+    toggleAvoidDuplicates(firstVisit, true);
+    firstVisit.randomButton.click();
+    firstVisit.showNameButton.click();
+
+    const { elements } = startApp({ storage });
+    elements.randomButton.click();
+
+    assert.equal(elements.streetViewFrame.src, `${EMBED}a`);
+    assert.equal(elements.historyList.children.length, 0);
+});
+
+const UNUSABLE_SETTINGS = [
+    '', '{', 'null', '7', '"texto"', '[]', '{}', `${EMBED}a,Casa`,
+    '{"list":["a"],"avoidDuplicates":"true"}', '{"list":{"length":1},"avoidDuplicates":1}',
+];
+for (const saved of UNUSABLE_SETTINGS) {
+    test(`falls back to the defaults when the stored value is ${saved || 'empty'}`, () => {
+        const { app, elements } = startApp({ storage: fakeStorage(saved) });
+
+        assert.equal(elements.urls.value, '');
+        assert.equal(app.avoidDuplicates, false);
+        type(elements, `${EMBED}a,Casa`);
+        elements.randomButton.click();
+        assert.equal(elements.streetViewFrame.src, `${EMBED}a`);
+    });
+}
+
+test('stored lines get the same validation and escaping as pasted ones', () => {
+    const list = `javascript:alert(1)//google.com/maps/embed,Casa\n${EMBED}a,${HTML_NAME}`;
+    const { elements } = startApp({ storage: fakeStorage(JSON.stringify({ list })) });
+
+    elements.randomButton.click();
+    elements.showNameButton.click();
+
+    const nodes = Object.values(elements).flatMap(node => [node, ...node.descendants()]);
+    assert.deepEqual(nodes.filter(node => node.innerHTML !== ''), []);
+    assert.equal(elements.streetViewFrame.src, `${EMBED}a`);
+    assert.equal(elements.selectedRealName.textContent, HTML_NAME);
+});
+
+const BROKEN_STORAGES = {
+    disabled: () => { throw new Error('SecurityError'); },
+    full: { ...fakeStorage(), setItem() { throw new Error('QuotaExceededError'); } },
+};
+for (const [label, storage] of Object.entries(BROKEN_STORAGES)) {
+    test(`the game works and says nothing was saved when storage is ${label}`, () => {
+        const { elements } = startApp({ storage });
+
+        type(elements, `${EMBED}a,Casa`);
+        const listMessage = elements.listMessage.textContent;
+        elements.listMessage.textContent = '';
+        toggleAvoidDuplicates(elements, true);
+        elements.randomButton.click();
+
+        assert.match(listMessage, /no pudo guardar/);
+        assert.match(elements.listMessage.textContent, /no pudo guardar/);
+        assert.equal(elements.streetViewFrame.src, `${EMBED}a`);
+        elements.clearSettingsButton.click();
+        assert.equal(elements.urls.value, '');
+    });
+}
+
+const LINES_WITH_KEY = [
+    'https://www.google.com/maps/embed/v1/streetview?key=SECRET&pano=P,Casa',
+    'https://www.google.com/maps/embed/v1/streetview?pano=P&key=SECRET,Casa',
+    'https://www.google.com/maps/embed/v1/streetview?%6Bey=SECRET&pano=P,Casa',
+    '<iframe src="https://www.google.com/maps/embed/v1/streetview?pano=P&amp;key=SECRET"></iframe>,Casa',
+    'https://www.google.com/maps/embed/v1/streetview?k\tey=SECRET&pano=P,Casa',
+    'https://www.google.com/maps/embed/v1/streetview?KEY=SECRET&pano=P,Casa',
+    'key=SECRET&pano=P',
+    'AIzaSECRET',
+];
+for (const line of LINES_WITH_KEY) {
+    test(`never stores the API key in ${line}`, () => {
+        const storage = fakeStorage();
+        const { elements } = startApp({ storage });
+
+        type(elements, `${EMBED}a,Casa\n${line}`);
+
+        assert.equal(JSON.parse(storage.items.get(STORAGE_KEY)).list, `${EMBED}a,Casa`);
+        assert.match(elements.listMessage.textContent, /no se guardan/);
+        assert.ok(!elements.listMessage.classList.contains('hidden'));
+        assert.ok(elements.urls.value.includes(line));
+    });
+}
+
+test('the message about unsaved lines goes away once every line is saved', () => {
+    const { elements } = startApp();
+    type(elements, LINES_WITH_KEY[0]);
+
+    type(elements, `${EMBED}a,Casa`);
+
+    assert.ok(elements.listMessage.classList.contains('hidden'));
+});
+
+test('typing does not rewrite a message that is already shown', () => {
+    const { elements } = startApp();
+    type(elements, LINES_WITH_KEY[0]);
+    const shownText = elements.listMessage.children;
+
+    type(elements, `${LINES_WITH_KEY[0]} grande`);
+
+    assert.equal(elements.listMessage.children, shownText);
+});
+
+test('the page has every element the app looks up', () => {
+    const ids = [...APP_SOURCE.matchAll(/getElementById\('([^']+)'\)/g)].map(([, id]) => id);
+
+    assert.ok(ids.length > 0);
+    assert.deepEqual(ids.filter(id => !PAGE_SOURCE.includes(`id="${id}"`)), []);
+});
+
+for (const id of ['urls', 'avoid-duplicates-toggle']) {
+    test(`the browser does not refill #${id} over the restored settings`, () => {
+        const [tag] = PAGE_SOURCE.match(new RegExp(`<[^>]*id="${id}"[^>]*>`));
+
+        assert.match(tag, /autocomplete="off"/);
+    });
+}
+
+test('changing the setting in a stale tab keeps the list saved by another tab', () => {
+    const storage = fakeStorage();
+    const { elements: staleTab } = startApp({ storage });
+    type(startApp({ storage }).elements, `${EMBED}b,Plaza`);
+
+    toggleAvoidDuplicates(staleTab, true);
+
+    assert.deepEqual(JSON.parse(storage.items.get(STORAGE_KEY)), { list: `${EMBED}b,Plaza`, avoidDuplicates: true });
+});
+
+test('"Borrar lista y ajustes" returns to the defaults and erases what was stored', () => {
+    const storage = fakeStorage(JSON.stringify({ list: `${EMBED}a,Casa`, avoidDuplicates: true }));
+    const { app, elements } = startApp({ storage });
+    type(elements, LINES_WITH_KEY[0]);
+
+    elements.clearSettingsButton.click();
+
+    assert.equal(storage.items.size, 0);
+    assert.ok(elements.listMessage.classList.contains('hidden'));
+    assert.equal(elements.urls.value, '');
+    assert.equal(elements['avoid-duplicates-toggle'].checked, false);
+    assert.equal(app.avoidDuplicates, false);
+});
+
+test('"Borrar lista y ajustes" changes nothing unless confirmed', () => {
+    const saved = JSON.stringify({ list: `${EMBED}a,Casa`, avoidDuplicates: true });
+    const storage = fakeStorage(saved);
+    const { elements } = startApp({ storage, confirm: () => false });
+
+    elements.clearSettingsButton.click();
+
+    assert.equal(storage.items.get(STORAGE_KEY), saved);
+    assert.equal(elements.urls.value, `${EMBED}a,Casa`);
 });
