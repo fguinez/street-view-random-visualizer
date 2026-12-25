@@ -98,7 +98,9 @@ function startApp({ list = '', random = () => 0, storage = fakeStorage(), confir
         getElementById: id => (elements[id] ??= new FakeElement()),
         querySelectorAll: () => [],
     };
-    const context = vm.createContext({ document, URL, Math: math, confirm, confetti() {}, setTimeout() {} });
+    const windowListeners = {};
+    const window = { addEventListener: (type, listener) => { windowListeners[type] = listener; } };
+    const context = vm.createContext({ document, window, URL, Math: math, confirm, confetti() {}, setTimeout() {} });
     Object.defineProperty(context, 'localStorage', { get: typeof storage === 'function' ? storage : () => storage });
     const StreetViewApp = vm.runInContext(`${APP_SOURCE}\nStreetViewApp;`, context);
 
@@ -106,7 +108,7 @@ function startApp({ list = '', random = () => 0, storage = fakeStorage(), confir
     document.getElementById('streetViewFrame').classList.add('hidden');
     const app = new StreetViewApp();
     if (list) document.getElementById('urls').value = list;
-    return { app, elements };
+    return { app, elements, windowListeners };
 }
 
 /** Counts how often each URL is drawn when Math.random sweeps [0, 1) evenly for both picks. */
@@ -523,6 +525,41 @@ test('"Borrar lista y ajustes" returns to the defaults and erases what was store
     assert.equal(elements['avoid-duplicates-toggle'].checked, false);
     assert.equal(app.avoidDuplicates, false);
 });
+
+for (const key of [STORAGE_KEY, null]) {
+    test(`erasing in another tab (event key: ${key}) keeps this one from saving the old list again`, () => {
+        const storage = fakeStorage();
+        const { app, elements, windowListeners } = startApp({ storage });
+        type(elements, `${EMBED}a,Casa\n${LINES_WITH_KEY[0]}`);
+        toggleAvoidDuplicates(elements, true);
+        storage.items.clear();
+
+        windowListeners.storage({ key, newValue: null });
+
+        assert.equal(elements.urls.value, LINES_WITH_KEY[0]);
+        assert.equal(app.avoidDuplicates, false);
+        assert.equal(elements['avoid-duplicates-toggle'].checked, false);
+        assert.match(elements.listMessage.textContent, /se borraron desde otra pestaña/);
+        assert.ok(elements.formContent.classList.contains('expanded'));
+        type(elements, `${elements.urls.value}\n${EMBED}b,Plaza`);
+        assert.equal(JSON.parse(storage.items.get(STORAGE_KEY)).list, `${EMBED}b,Plaza`);
+    });
+}
+
+const UNRELATED_STORAGE_EVENTS = {
+    'another tab saves its list': { key: STORAGE_KEY, newValue: '{"list":""}' },
+    'another key is erased': { key: 'other', newValue: null },
+};
+for (const [label, event] of Object.entries(UNRELATED_STORAGE_EVENTS)) {
+    test(`the text in this tab stays when ${label}`, () => {
+        const { elements, windowListeners } = startApp();
+        type(elements, `${EMBED}a,Casa`);
+
+        windowListeners.storage(event);
+
+        assert.equal(elements.urls.value, `${EMBED}a,Casa`);
+    });
+}
 
 test('"Borrar lista y ajustes" changes nothing unless confirmed', () => {
     const saved = JSON.stringify({ list: `${EMBED}a,Casa`, avoidDuplicates: true });

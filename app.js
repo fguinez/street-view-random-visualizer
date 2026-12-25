@@ -84,6 +84,11 @@ class StreetViewApp {
         this.elements.urlsTextarea.addEventListener('input', () => this.saveList());
         this.elements.clearSettingsButton.addEventListener('click', () => this.clearSettings());
 
+        // Another tab erased the stored settings (key is null when it erased the whole storage)
+        window.addEventListener('storage', ({ key, newValue }) => {
+            if ((key === STORAGE_KEY || key === null) && newValue === null) this.handleClearedInAnotherTab();
+        });
+
         // Fullscreen change detection
         document.addEventListener('fullscreenchange', () => this.handleFullscreenChange());
     }
@@ -148,10 +153,25 @@ class StreetViewApp {
         } catch {
             // Storage is disabled, so there is nothing to erase
         }
-        this.elements.urlsTextarea.value = '';
+        this.resetSettings();
+        this.elements.listMessage.classList.add('hidden');
+    }
+
+    resetSettings(list = '') {
+        this.elements.urlsTextarea.value = list;
         this.elements.avoidDuplicatesToggle.checked = false;
         this.avoidDuplicates = false;
-        this.elements.listMessage.classList.add('hidden');
+    }
+
+    /** Drops what this tab would save again; lines with an API key stay, as they have no other copy. */
+    handleClearedInAnotherTab() {
+        const list = this.elements.urlsTextarea.value;
+        const unsavedLines = list.split('\n').filter(line => this.hasApiKey(line)).join('\n');
+        if (list === unsavedLines && !this.avoidDuplicates) return;
+
+        this.resetSettings(unsavedLines);
+        this.showListMessage('La lista y los ajustes se borraron desde otra pestaña.');
+        this.expandFormContent();
     }
 
     showSaveFailedMessage() {
