@@ -18,6 +18,15 @@ Open "Partida con puntaje", write the players separated by commas, choose the nu
 - Places are not repeated within a game, and the last one is never played because it could be guessed by elimination. The list can therefore limit the number of rounds. Short lists still make late rounds easier: once a place has been revealed, players can rule it out.
 - The place's URL and the history are hidden until the answer. **Google's own label can still give the place away:** the game crops the top of the map, where the label usually is, but the label can still be seen in other parts of the map, in the map's own full screen, by opening the map in Google Maps, or with a screen reader. The browser's developer tools also show the URL.
 
+### Share the list with a link
+Open "Compartir la lista" and click "Copiar enlace". Whoever opens the link gets the same list. If they already have a list, the page asks before replacing it, and no game starts by itself.
+
+- **Anyone with the link can read the names and the places.** The list is compressed inside the link, not encrypted.
+- The list travels after the `#`, a part of the address that browsers do not send to the server. The page removes it from the address bar as soon as it reads it, but the browser's history may keep the original link.
+- Lines with a Google API key (`key=...`) and lines without a valid URL are left out, and the page says how many.
+- A link can have up to 2,000 characters, the limit of a Discord message without a subscription, which is the strictest among common messaging apps. That is about 15 locations; longer lists are refused.
+- Both sides need a browser with the Compression Streams API: Chrome or Edge 80, Firefox 113, Safari 16.4, or later. Older ones show a message.
+
 ## Run it locally
 There is nothing to install or build. Serve the folder and open http://localhost:8000:
 
