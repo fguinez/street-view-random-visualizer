@@ -13,6 +13,7 @@ class StreetViewApp {
         this.isCurrentLocationInHistory = false;
         this.locationHistory = [];
         this.avoidDuplicates = false;
+        this.hasUnsavedList = false;
 
         // Fantasy name generation data
         this.fantasyAdjectives = [
@@ -128,7 +129,8 @@ class StreetViewApp {
         const lines = this.elements.urlsTextarea.value.split('\n');
         const safeLines = lines.filter(line => !this.hasApiKey(line));
 
-        if (!this.saveSettings({ list: safeLines.join('\n') })) {
+        this.hasUnsavedList = !this.saveSettings({ list: safeLines.join('\n') });
+        if (this.hasUnsavedList) {
             this.showSaveFailedMessage();
         } else if (safeLines.length < lines.length) {
             this.showListMessage("Las líneas con una clave de API (key=...) se pueden usar ahora, pero no se guardan. Guarda una copia aparte.");
@@ -163,10 +165,12 @@ class StreetViewApp {
         this.avoidDuplicates = false;
     }
 
-    /** Drops what this tab would save again; lines with an API key stay, as they have no other copy. */
+    /** Drops what this tab would save again; text that was never saved stays, as it has no other copy. */
     handleClearedInAnotherTab() {
         const list = this.elements.urlsTextarea.value;
-        const unsavedLines = list.split('\n').filter(line => this.hasApiKey(line)).join('\n');
+        const unsavedLines = this.hasUnsavedList
+            ? list
+            : list.split('\n').filter(line => this.hasApiKey(line)).join('\n');
         if (list === unsavedLines && !this.avoidDuplicates) return;
 
         this.resetSettings(unsavedLines);

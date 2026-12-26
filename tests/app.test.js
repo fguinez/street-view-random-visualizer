@@ -546,6 +546,21 @@ for (const key of [STORAGE_KEY, null]) {
     });
 }
 
+test('erasing in another tab keeps the list this tab could not save', () => {
+    const storage = fakeStorage();
+    const { elements, windowListeners } = startApp({ storage });
+    type(elements, `${EMBED}a,Casa`);
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    const unsavedList = `${EMBED}a,Casa\n${EMBED}b,Plaza`;
+    type(elements, unsavedList);
+    storage.items.clear();
+
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(elements.urls.value, unsavedList);
+    assert.match(elements.listMessage.textContent, /no pudo guardar/);
+});
+
 const UNRELATED_STORAGE_EVENTS = {
     'another tab saves its list': { key: STORAGE_KEY, newValue: '{"list":""}' },
     'another key is erased': { key: 'other', newValue: null },
