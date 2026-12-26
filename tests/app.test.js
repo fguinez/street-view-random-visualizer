@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const zlib = require('node:zlib');
 
 const APP_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 const PAGE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -20,6 +21,7 @@ class FakeElement {
         this.value = '';
         this.checked = false;
         this.focused = false;
+        this.style = {};
         this.classes = new Set();
         this.classList = {
             add: (...names) => names.forEach(name => this.classes.add(name)),
@@ -59,6 +61,10 @@ class FakeElement {
     focus() {
         this.focused = true;
     }
+
+    select() {}
+
+    getBoundingClientRect() {}
 
     scrollIntoView() {}
 
@@ -101,7 +107,7 @@ function toggleAvoidDuplicates(elements, checked) {
 }
 
 /** Loads app.js as the browser does (a classic script) and starts the app on a fake page. */
-function startApp({ list = '', random = () => 0, storage = fakeStorage(), confirm = () => true, confetti = () => {} } = {}) {
+function startApp({ list = '', random = () => 0, storage = fakeStorage(), confirm = () => true, confetti = () => {}, hash = '', clipboard = [], globals = {} } = {}) {
     const elements = {};
     const math = Object.create(Math, { random: { value: random } });
     const document = {
@@ -112,7 +118,18 @@ function startApp({ list = '', random = () => 0, storage = fakeStorage(), confir
     };
     const windowListeners = {};
     const window = { addEventListener: (type, listener) => { windowListeners[type] = listener; } };
-    const context = vm.createContext({ document, window, URL, Math: math, confirm, confetti, setTimeout() {} });
+    const location = { origin: 'https://juego.example', pathname: '/', search: '?a=1', hash };
+    const history = {
+        replaceState(state, title, url) {
+            history.url = url;
+            location.hash = '';
+        },
+    };
+    const navigator = { clipboard: { writeText: async text => { clipboard.push(text); } } };
+    const context = vm.createContext({
+        document, window, URL, Math: math, confirm, confetti, setTimeout() {}, location, history, navigator,
+        Blob, Response, CompressionStream, DecompressionStream, TextDecoder, atob, btoa, ...globals,
+    });
     Object.defineProperty(context, 'localStorage', { get: typeof storage === 'function' ? storage : () => storage });
     const StreetViewApp = vm.runInContext(`${APP_SOURCE}\nStreetViewApp;`, context);
 
@@ -120,7 +137,7 @@ function startApp({ list = '', random = () => 0, storage = fakeStorage(), confir
     document.getElementById('streetViewFrame').classList.add('hidden');
     const app = new StreetViewApp();
     if (list) document.getElementById('urls').value = list;
-    return { app, document, elements, windowListeners };
+    return { app, document, elements, windowListeners, location, history };
 }
 
 /** Counts how often each URL is drawn when Math.random sweeps [0, 1) evenly for both picks. */
@@ -951,6 +968,370 @@ test('a game is not stored, so a reload starts without one', () => {
     assert.equal(storage.items.size, 0);
     assert.equal(app.game, null);
     assert.match(PAGE_SOURCE, /La partida no se guarda/);
+});
+
+const SHARE_PREFIX = '#lista=';
+const linkTo = text => SHARE_PREFIX + zlib.deflateSync(text).toString('base64url');
+const visibleText = elements => Object.values(elements).map(element => element.textContent).join(' ');
+
+/** Waits until the page answers a click on "Copiar enlace", and returns the copied link. */
+async function share(page, clipboard) {
+    await page.app.shareList();
+    return clipboard.at(-1);
+}
+
+/** Opens a link in a tab where the game is already open, and waits until it was read. */
+async function openLink(page, hash) {
+    page.location.hash = hash;
+    await page.app.openSharedLink();
+}
+
+test('a shared list arrives the same, with accents and emoji, and does not start by itself', async () => {
+    const clipboard = [];
+    const list = `${EMBED}a,Café Ñandú 🏔️, zona «norte»\n${EMBED}b\n${EMBED}c,👩‍🚀 日本 e\u0301`;
+    const link = await share(startApp({ list, clipboard }), clipboard);
+    const storage = fakeStorage();
+    const friend = startApp({ storage });
+
+    await openLink(friend, new URL(link).hash);
+
+    assert.equal(friend.elements.urls.value, list);
+    assert.equal(JSON.parse(storage.items.get(STORAGE_KEY)).list, list);
+    assert.match(friend.elements.sharedListDetail.textContent, /Ubicaciones: 3/);
+    assert.equal(friend.elements.streetViewFrame.src, undefined);
+    assert.equal(friend.app.game, null);
+    assert.ok(friend.elements.formContent.classList.contains('collapsed'));
+    friend.elements.randomButton.click();
+    assert.equal(friend.elements.streetViewFrame.src, `${EMBED}a`);
+});
+
+test('a link is read on load and when pasted into an open tab, and leaves the address bar at once', () => {
+    const { history, windowListeners, location } = startApp({ hash: linkTo(`${EMBED}a,Casa`) });
+    const urlAfterLoad = history.url;
+    history.url = undefined;
+    location.hash = linkTo(`${EMBED}b,Plaza`);
+
+    windowListeners.hashchange();
+
+    assert.equal(urlAfterLoad, '/?a=1');
+    assert.equal(history.url, '/?a=1');
+});
+
+test('another fragment is left alone', async () => {
+    const page = startApp();
+
+    await openLink(page, '#otra-cosa');
+
+    assert.equal(page.history.url, undefined);
+    assert.equal(page.elements.sharedListHeading.textContent, '');
+});
+
+for (const line of LINES_WITH_KEY.concat(`${EMBED}b,Plaza key=SECRET`, `${EMBED}b,Plaza, key = SECRET`, `${EMBED}b,Plaza api_key%3DSECRET`)) {
+    test(`never shares the API key in ${line}`, async () => {
+        const clipboard = [];
+        const page = startApp({ list: `${EMBED}a,Casa\n${line}`, clipboard });
+
+        const link = await share(page, clipboard);
+
+        const payload = Buffer.from(link.split(SHARE_PREFIX)[1], 'base64url');
+        assert.equal(zlib.inflateSync(payload).toString(), `${EMBED}a,Casa`);
+        assert.match(page.elements.shareMessage.textContent, /no se comparten: 1 con una clave de API/);
+    });
+}
+
+test('lines without a valid URL are not shared, and the page says so', async () => {
+    const clipboard = [];
+    const page = startApp({ list: `nota privada\n${EMBED}a,Casa`, clipboard });
+
+    const link = await share(page, clipboard);
+
+    assert.equal(link, `https://juego.example/${linkTo(`${EMBED}a,Casa`)}`);
+    assert.match(page.elements.shareMessage.textContent, /no se comparten: 1 sin una URL válida/);
+});
+
+test('copying changes neither the list, nor what is stored, nor the history', async () => {
+    const list = ` ${EMBED}a , Casa\n\nnota\n${LINES_WITH_KEY[0]}`;
+    const storage = fakeStorage(JSON.stringify({ list: 'otra', avoidDuplicates: true }));
+    const page = startApp({ list, storage });
+    const before = storage.items.get(STORAGE_KEY);
+    page.elements.randomButton.click();
+    page.elements.showNameButton.click();
+
+    await share(page, []);
+
+    assert.equal(page.elements.urls.value, list);
+    assert.equal(storage.items.get(STORAGE_KEY), before);
+    assert.equal(page.elements.historyList.children.length, 1);
+});
+
+test('when copying is not allowed, the link is shown to copy by hand', async () => {
+    const page = startApp({ list: `${EMBED}a,Casa`, globals: { navigator: {} } });
+
+    await share(page, []);
+
+    assert.equal(page.elements.shareLink.value, `https://juego.example/${linkTo(`${EMBED}a,Casa`)}`);
+    assert.ok(!isHidden(page.elements.shareLinkField));
+    assert.match(page.elements.shareMessage.textContent, /no permitió copiar/);
+    type(page.elements, `${EMBED}b,Plaza`);
+    assert.ok(isHidden(page.elements.shareLinkField));
+    assert.equal(page.elements.shareMessage.textContent, '');
+});
+
+const randomId = seededRandom(7);
+const LONG_LISTS = {
+    'too long for a message': Array.from({ length: 200 }, (_, i) => `${EMBED}${randomId()}${randomId()},Lugar ${i}`),
+    'short once compressed but larger than a link can open': Array(3000).fill(`${EMBED}a,Casa`),
+};
+for (const [label, lines] of Object.entries(LONG_LISTS)) {
+    test(`a list that is ${label} is refused with the reason`, async () => {
+        const clipboard = [];
+        const page = startApp({ list: lines.join('\n'), clipboard });
+
+        await share(page, clipboard);
+
+        assert.deepEqual(clipboard, []);
+        assert.match(page.elements.shareMessage.textContent, /demasiado larga.*2000 caracteres, porque algunas apps/);
+    });
+}
+
+test('an empty list has nothing to share', async () => {
+    const clipboard = [];
+    const page = startApp({ clipboard });
+
+    await share(page, clipboard);
+
+    assert.deepEqual(clipboard, []);
+    assert.match(page.elements.shareMessage.textContent, /No hay ubicaciones para compartir/);
+});
+
+for (const [button, expectedList] of [['dismissSharedListButton', `${EMBED}a,Casa`], ['loadSharedListButton', `${EMBED}b,Plaza`]]) {
+    test(`a saved list is only replaced on request (${button})`, async () => {
+        const storage = fakeStorage(JSON.stringify({ list: `${EMBED}a,Casa` }));
+        const page = startApp({ storage });
+        await openLink(page, linkTo(`${EMBED}b,Plaza`));
+        const listBeforeAnswer = page.elements.urls.value;
+
+        page.elements[button].click();
+
+        assert.equal(listBeforeAnswer, `${EMBED}a,Casa`);
+        assert.equal(page.elements.urls.value, expectedList);
+        assert.equal(JSON.parse(storage.items.get(STORAGE_KEY)).list, expectedList);
+    });
+}
+
+test('a list saved by another tab is not replaced without asking', async () => {
+    const storage = fakeStorage();
+    const page = startApp({ storage });
+    type(startApp({ storage }).elements, `${EMBED}a,Casa`);
+
+    await openLink(page, linkTo(`${EMBED}b,Plaza`));
+
+    assert.equal(JSON.parse(storage.items.get(STORAGE_KEY)).list, `${EMBED}a,Casa`);
+    assert.ok(!isHidden(page.elements.loadSharedListButton));
+});
+
+test('a failed link cancels the previous offer', async () => {
+    const page = startApp({ list: `${EMBED}a,Casa` });
+    await openLink(page, linkTo(`${EMBED}b,Plaza`));
+    await openLink(page, `${SHARE_PREFIX}x`);
+
+    page.elements.loadSharedListButton.click();
+
+    assert.equal(page.elements.urls.value, `${EMBED}a,Casa`);
+    assert.ok(isHidden(page.elements.loadSharedListButton));
+});
+
+const WHOLE_LINK = linkTo(`${EMBED}a,Casa\n${EMBED}b,Plaza`);
+const HOSTILE_LINKS = {
+    'empty': [SHARE_PREFIX, /incompleto o dañado/],
+    'not base64': [`${SHARE_PREFIX}<script>alert(1)</script>`, /incompleto o dañado/],
+    'cut short': [WHOLE_LINK.slice(0, -6), /incompleto o dañado/],
+    'altered': [WHOLE_LINK.slice(0, -3) + 'AAA', /incompleto o dañado/],
+    'followed by other text': [`${WHOLE_LINK}abcd`, /incompleto o dañado/],
+    'not UTF-8': [linkTo(Buffer.from([0x68, 0xff, 0xfe])), /incompleto o dañado/],
+    'huge': [SHARE_PREFIX + 'A'.repeat(5_000_000), /más datos/],
+    'a decompression bomb': [linkTo(`${EMBED}a,${'a'.repeat(1_000_000)}`), /más datos/],
+    'without locations': [linkTo('hola'), /ninguna ubicación válida/],
+    'pointing to other sites': [linkTo(REJECTED_URLS.join(',Casa\n')), /ninguna ubicación válida/],
+    'carrying an API key': [linkTo(LINES_WITH_KEY.join('\n')), /ninguna ubicación válida/],
+};
+for (const [label, [hash, reason]] of Object.entries(HOSTILE_LINKS)) {
+    test(`a link that is ${label} changes nothing and says why`, async () => {
+        const saved = JSON.stringify({ list: `${EMBED}a,Casa`, avoidDuplicates: true });
+        const storage = fakeStorage(saved);
+        const page = startApp({ storage });
+
+        await openLink(page, hash);
+
+        assert.match(page.elements.sharedListDetail.textContent, reason);
+        assert.equal(page.elements.urls.value, `${EMBED}a,Casa`);
+        assert.equal(storage.items.get(STORAGE_KEY), saved);
+        assert.equal(page.location.hash, '');
+    });
+}
+
+test('shared lines get the same validation and escaping as pasted ones', async () => {
+    const page = startApp();
+    await openLink(page, linkTo(`javascript:alert(1)//google.com/maps/embed,Casa\n${EMBED}a,${HTML_NAME}\rhttps://evil.example,Plaza`));
+
+    page.elements.randomButton.click();
+    page.elements.showNameButton.click();
+
+    const nodes = Object.values(page.elements).flatMap(node => [node, ...node.descendants()]);
+    assert.deepEqual(nodes.filter(node => node.innerHTML !== ''), []);
+    assert.equal(page.elements.urls.value, `${EMBED}a,${HTML_NAME}`);
+    assert.equal(page.elements.selectedRealName.textContent, HTML_NAME);
+});
+
+test('without the compression API, both sides get an explanation', async () => {
+    const globals = { CompressionStream: undefined, DecompressionStream: undefined };
+    const page = startApp({ list: `${EMBED}a,Casa`, globals });
+
+    await share(page, []);
+    await openLink(page, WHOLE_LINK);
+
+    assert.match(page.elements.shareMessage.textContent, /no puede crear el enlace/);
+    assert.match(page.elements.sharedListDetail.textContent, /no puede leer enlaces/);
+    assert.equal(page.elements.urls.value, `${EMBED}a,Casa`);
+});
+
+test('a link opened during a game leaves the game and its answers as they were', async () => {
+    const page = startGame();
+    const { app, elements } = page;
+    const [round] = app.game.rounds;
+    const src = app.elements.streetViewFrame.src;
+
+    await openLink(page, linkTo(`${EMBED}z,Isla Secreta`));
+    elements.loadSharedListButton.click();
+
+    assert.equal(app.game.rounds[0], round);
+    assert.equal(app.elements.streetViewFrame.src, src);
+    assert.ok(isHidden(elements.shareSetup));
+    assert.ok(!visibleText(elements).includes('Isla Secreta'));
+    assert.match(elements.sharedListDetail.textContent, /sigue con la lista anterior/);
+});
+
+test('a link opened on the results screen says to close them, and sharing comes back after the game', async () => {
+    const page = startGame({ players: 'Ana', rounds: 1 });
+    const { elements } = page;
+    guess(page, true);
+    elements.nextRoundButton.click();
+
+    await openLink(page, linkTo(`${EMBED}z,Isla Secreta`));
+    elements.loadSharedListButton.click();
+    const detail = elements.sharedListDetail.textContent;
+    elements.nextRoundButton.click();
+
+    assert.match(detail, /cierra los resultados/);
+    assert.ok(!/Mostrar Ubicación Aleatoria/.test(detail));
+    assert.ok(!isHidden(elements.shareSetup));
+});
+
+test('replacing or erasing the list removes the link to the old one', async () => {
+    const page = startApp({ list: `${EMBED}a,Casa`, globals: { navigator: {} } });
+    const { elements } = page;
+
+    await share(page, []);
+    await openLink(page, linkTo(`${EMBED}b,Plaza`));
+    elements.loadSharedListButton.click();
+    const linkAfterReplacing = elements.shareLink.value;
+    await share(page, []);
+    elements.clearSettingsButton.click();
+
+    assert.equal(linkAfterReplacing, '');
+    assert.equal(elements.shareLink.value, '');
+    assert.ok(isHidden(elements.shareLinkField));
+});
+
+test('a list that could not be saved still loads, and the page says so', async () => {
+    const page = startApp({ storage: BROKEN_STORAGES.full });
+
+    await openLink(page, WHOLE_LINK);
+
+    assert.equal(page.elements.urls.value, `${EMBED}a,Casa\n${EMBED}b,Plaza`);
+    assert.match(page.elements.sharedListDetail.textContent, /no pudo guardarla/);
+});
+
+test('a shared list that could not be saved stays when another tab erases, as it has no other copy', async () => {
+    const { app, elements, windowListeners, location } = startApp({ storage: BROKEN_STORAGES.full });
+    await openLink({ app, location }, WHOLE_LINK);
+
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(elements.urls.value, `${EMBED}a,Casa\n${EMBED}b,Plaza`);
+});
+
+test('a shared list that was saved is erased from another tab, even if the list it replaced was not saved', async () => {
+    const storage = fakeStorage();
+    const { setItem } = storage;
+    const page = startApp({ storage });
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    type(page.elements, `${EMBED}c,Puerto`);
+    storage.setItem = setItem;
+    await openLink(page, WHOLE_LINK);
+    page.elements.loadSharedListButton.click();
+
+    page.windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(page.elements.urls.value, '');
+});
+
+test('the page warns that anyone with the link can read the list', () => {
+    assert.match(PAGE_SOURCE, /Cualquier persona que tenga el enlace puede leer los nombres y los lugares/);
+});
+
+test('a name that ends in "key" is not taken for an API key', async () => {
+    const page = startApp({ list: `${EMBED}a,Monkey = Mono` });
+
+    await share(page, []);
+
+    assert.match(page.elements.shareMessage.textContent, /Ubicaciones incluidas: 1\.$/);
+});
+
+test('loading a shared list closes the settings panel, because the names are the answers', async () => {
+    const page = startApp();
+    page.elements.randomButton.click();
+
+    await openLink(page, WHOLE_LINK);
+
+    assert.ok(page.elements.formContent.classList.contains('collapsed'));
+    assert.match(page.elements.placeholder.textContent, /aparecerá aquí/);
+    assert.ok(isHidden(page.elements.listMessage));
+});
+
+test('opening your own link asks nothing, even if the list was written with spaces', async () => {
+    const page = startApp({ list: `${EMBED}a, Casa\n\n${EMBED}b , Plaza` });
+
+    await openLink(page, WHOLE_LINK);
+
+    assert.equal(page.elements.sharedListHeading.textContent, 'Lista cargada');
+});
+
+test('a list with lines that a link leaves out is not replaced without asking', async () => {
+    const list = `${EMBED}a,Casa\n${EMBED}b,Plaza\nnota`;
+    const page = startApp({ list });
+
+    await openLink(page, WHOLE_LINK);
+
+    assert.equal(page.elements.urls.value, list);
+    assert.ok(!isHidden(page.elements.loadSharedListButton));
+});
+
+test('the second click of a double click neither closes the result nor reaches what moved under it', async () => {
+    const page = startApp({ list: `${EMBED}a,Casa` });
+    await openLink(page, linkTo(`${EMBED}b,Plaza`));
+    page.elements.loadSharedListButton.click();
+    page.elements.dismissSharedListButton.listeners.click({ detail: 2 });
+    const wasOpen = !isHidden(page.elements.sharedList);
+    const blocked = [];
+
+    page.elements.dismissSharedListButton.click();
+    for (const detail of [1, 2]) {
+        page.windowListeners.click({ detail, preventDefault() {}, stopPropagation: () => blocked.push(detail) });
+    }
+
+    assert.ok(wasOpen);
+    assert.deepEqual(blocked, [2]);
 });
 
 test('a list erased from another tab during a game is explained when the game closes', () => {

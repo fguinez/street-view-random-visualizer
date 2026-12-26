@@ -4,6 +4,12 @@ const UNNAMED_LOCATION_LABEL = 'Nombre no disponible';
 const GOOGLE_MAPS_HOSTS = ['www.google.com', 'google.com', 'maps.google.com'];
 const STORAGE_KEY = 'street-view-random-visualizer';
 const MAX_GUESS_OPTIONS = 4;
+const INITIAL_PLACEHOLDER = 'La ubicación aleatoria de Street View aparecerá aquí.';
+const SHARE_PREFIX = '#lista=';
+/** Discord's limit for a message without a subscription, the strictest among common messaging apps. */
+const MAX_LINK_LENGTH = 2000;
+/** Far above any realistic list that fits in a link; stops decompression bombs. */
+const MAX_SHARED_BYTES = 64 * 1024;
 
 class StreetViewApp {
     constructor() {
@@ -15,6 +21,7 @@ class StreetViewApp {
         this.locationHistory = [];
         this.avoidDuplicates = false;
         this.game = null;
+        this.sharedList = null;
         this.hasUnsavedList = false;
 
         // Fantasy name generation data
@@ -43,6 +50,7 @@ class StreetViewApp {
         this.initializeElements();
         this.attachEventListeners();
         this.restoreSettings();
+        this.openSharedLink();
     }
 
     initializeElements() {
@@ -83,7 +91,18 @@ class StreetViewApp {
             scoreHead: document.getElementById('scoreHead'),
             scoreRows: document.getElementById('scoreRows'),
             nextRoundButton: document.getElementById('nextRoundButton'),
-            endGameButton: document.getElementById('endGameButton')
+            endGameButton: document.getElementById('endGameButton'),
+            pageTitle: document.getElementById('pageTitle'),
+            shareSetup: document.getElementById('shareSetup'),
+            shareButton: document.getElementById('shareButton'),
+            shareMessage: document.getElementById('shareMessage'),
+            shareLinkField: document.getElementById('shareLinkField'),
+            shareLink: document.getElementById('shareLink'),
+            sharedList: document.getElementById('sharedList'),
+            sharedListHeading: document.getElementById('sharedListHeading'),
+            sharedListDetail: document.getElementById('sharedListDetail'),
+            loadSharedListButton: document.getElementById('loadSharedListButton'),
+            dismissSharedListButton: document.getElementById('dismissSharedListButton')
         };
     }
 
@@ -101,7 +120,10 @@ class StreetViewApp {
             this.avoidDuplicates = event.target.checked;
             if (!this.saveSettings({ avoidDuplicates: this.avoidDuplicates })) this.showSaveFailedMessage();
         });
-        this.elements.urlsTextarea.addEventListener('input', () => this.saveList());
+        this.elements.urlsTextarea.addEventListener('input', () => {
+            this.hideShareResult();
+            this.saveList();
+        });
         this.elements.clearSettingsButton.addEventListener('click', () => this.clearSettings());
 
         // Guess mode
@@ -119,6 +141,17 @@ class StreetViewApp {
             this.advanceGame();
         });
         this.elements.endGameButton.addEventListener('click', () => this.endGameEarly());
+
+        // Share the list with a link
+        this.elements.shareButton.addEventListener('click', () => this.shareList());
+        this.elements.loadSharedListButton.addEventListener('click', () => this.loadSharedList());
+        this.elements.dismissSharedListButton.addEventListener('click', (event) => {
+            // The second click of a double click on "Reemplazar mi lista" must not close the result
+            if (event.detail > 1) return;
+            this.dismissSharedList();
+        });
+        // Pasting a link into a tab that already has the game open does not reload the page
+        window.addEventListener('hashchange', () => this.openSharedLink());
 
         // Another tab erased the stored settings (key is null when it erased the whole storage)
         window.addEventListener('storage', ({ key, newValue }) => {
@@ -176,10 +209,12 @@ class StreetViewApp {
 
     /** Detects Google API keys, even when the parameter name is percent-encoded. */
     hasApiKey(line) {
-        const decoded = line
-            .replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-            .replace(/\s/g, '');
+        const decoded = this.decodePercent(line).replace(/\s/g, '');
         return /(^|[?&;])key=/i.test(decoded) || decoded.includes('AIza');
+    }
+
+    decodePercent(text) {
+        return text.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
     }
 
     clearSettings() {
@@ -195,6 +230,7 @@ class StreetViewApp {
     }
 
     resetSettings(list = '') {
+        this.hideShareResult();
         this.elements.urlsTextarea.value = list;
         this.elements.avoidDuplicatesToggle.checked = false;
         this.avoidDuplicates = false;
@@ -235,11 +271,14 @@ class StreetViewApp {
         if (isCollapsed) {
             this.expandFormContent();
         } else {
-            // Collapse
-            this.elements.formContent.classList.remove('expanded');
-            this.elements.formContent.classList.add('collapsed');
-            this.elements.toggleArrow.classList.add('rotate-180');
+            this.collapseFormContent();
         }
+    }
+
+    collapseFormContent() {
+        this.elements.formContent.classList.remove('expanded');
+        this.elements.formContent.classList.add('collapsed');
+        this.elements.toggleArrow.classList.add('rotate-180');
     }
 
     generateConsistentFantasyName(url) {
@@ -617,6 +656,7 @@ class StreetViewApp {
         };
         this.elements.inputFormContainer.classList.add('hidden');
         this.elements.gameSetup.classList.add('hidden');
+        this.elements.shareSetup.classList.add('hidden');
         this.elements.showNameButton.classList.add('hidden');
         this.elements.gamePanel.classList.remove('hidden');
         this.startRound();
@@ -787,7 +827,7 @@ class StreetViewApp {
             this.game.rounds.pop();
             this.resetLocationState();
             this.elements.streetViewFrame.classList.add('hidden');
-            this.elements.placeholder.textContent = 'La ubicación aleatoria de Street View aparecerá aquí.';
+            this.elements.placeholder.textContent = INITIAL_PLACEHOLDER;
             this.elements.placeholder.classList.remove('hidden');
         }
         if (this.game.rounds.length > 0) {
@@ -830,10 +870,212 @@ class StreetViewApp {
         this.elements.gamePanel.classList.add('hidden');
         this.elements.inputFormContainer.classList.remove('hidden');
         this.elements.gameSetup.classList.remove('hidden');
+        this.elements.shareSetup.classList.remove('hidden');
         this.elements.showNameButton.classList.remove('hidden');
         this.updateHistoryDisplay();
         // Not the start button: a held Enter would start another game
         this.elements.gameSetupSummary.focus();
+    }
+
+    /** Splits a list into the lines that can travel in a link, rewritten as `URL,Name`, and what stays out. */
+    getShareableList(text) {
+        // A lone \r would become a new line, not validated here, once it is written in the textarea
+        const lines = text.split(/\r\n?|\n/).filter(line => line.trim() !== '');
+        // Stricter than for saving: a key written inside a name would also reach other people
+        const safeLines = lines.filter(line =>
+            !this.hasApiKey(line) && !/(\b|_|api)key\s*=/i.test(this.decodePercent(line)));
+        const locations = this.parseLocationData(safeLines.join('\n'));
+        return {
+            list: locations.map(({ url, name, isNamed }) => (isNamed ? `${url},${name}` : url)).join('\n'),
+            count: locations.length,
+            linesWithKey: lines.length - safeLines.length,
+            invalidLines: safeLines.length - locations.length
+        };
+    }
+
+    /** Compresses the list as zlib, whose checksum reveals a damaged link, written in base64url. */
+    async encodeSharedList(list) {
+        const compressed = new Blob([list]).stream().pipeThrough(new CompressionStream('deflate'));
+        const bytes = new Uint8Array(await new Response(compressed).arrayBuffer());
+        return btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    /** Throws if the payload is damaged, and returns null if it is larger than any link made here. */
+    async decodeSharedList(payload) {
+        if (payload.length > MAX_LINK_LENGTH) return null;
+
+        const bytes = Uint8Array.from(atob(payload.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
+        const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+        const decoder = new TextDecoder('utf-8', { fatal: true });
+        let list = '';
+        let size = 0;
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            size += chunk.value.length;
+            if (size > MAX_SHARED_BYTES) {
+                reader.cancel().catch(() => {});
+                return null;
+            }
+            list += decoder.decode(chunk.value, { stream: true });
+        }
+        return list + decoder.decode();
+    }
+
+    async shareList() {
+        this.hideShareResult();
+        const { list, count, linesWithKey, invalidLines } = this.getShareableList(this.elements.urlsTextarea.value);
+        const leftOut = [
+            linesWithKey > 0 && `${linesWithKey} con una clave de API (key=...)`,
+            invalidLines > 0 && `${invalidLines} sin una URL válida`
+        ].filter(Boolean);
+        const leftOutMessage = leftOut.length > 0 ? ` Líneas que no se comparten: ${leftOut.join(' y ')}.` : '';
+
+        if (count === 0) {
+            this.showShareMessage(`No hay ubicaciones para compartir. Pega tu lista en 'Ajustes y Carga de Datos'.${leftOutMessage}`);
+            return;
+        }
+        if (typeof CompressionStream !== 'function') {
+            this.showShareMessage('Este navegador no puede crear el enlace. Actualízalo o usa otro.');
+            return;
+        }
+
+        const payload = await this.encodeSharedList(list);
+        const link = `${location.origin}${location.pathname}${SHARE_PREFIX}${payload}`;
+        if (link.length > MAX_LINK_LENGTH || new Blob([list]).size > MAX_SHARED_BYTES) {
+            this.showShareMessage(`La lista es demasiado larga para un enlace (ubicaciones: ${count}). El enlace puede tener hasta ${MAX_LINK_LENGTH} caracteres, porque algunas apps de mensajes no aceptan más; suelen caber unas 15 ubicaciones. Comparte una lista más corta.${leftOutMessage}`);
+            return;
+        }
+
+        const content = `Ubicaciones incluidas: ${count}.${leftOutMessage}`;
+        try {
+            await navigator.clipboard.writeText(link);
+            this.showShareMessage(`Enlace copiado. ${content}`);
+        } catch {
+            this.elements.shareLink.value = link;
+            this.elements.shareLinkField.classList.remove('hidden');
+            this.elements.shareLink.focus();
+            this.elements.shareLink.select();
+            this.showShareMessage(`El navegador no permitió copiar. Copia el enlace que aparece abajo. ${content}`);
+        }
+    }
+
+    showShareMessage(message) {
+        this.elements.shareMessage.textContent = message;
+    }
+
+    hideShareResult() {
+        this.elements.shareMessage.textContent = '';
+        this.elements.shareLink.value = '';
+        this.elements.shareLinkField.classList.add('hidden');
+    }
+
+    /** Reads a list from the address bar and takes it out of there; it is only used after validating it. */
+    async openSharedLink() {
+        const { hash, pathname, search } = location;
+        if (!hash.startsWith(SHARE_PREFIX)) return;
+        history.replaceState(null, '', pathname + search);
+
+        if (typeof DecompressionStream !== 'function') {
+            this.showSharedListError('Este navegador no puede leer enlaces con listas. Actualízalo, o abre en otro navegador el enlace que te enviaron.');
+            return;
+        }
+        let text;
+        try {
+            text = await this.decodeSharedList(hash.slice(SHARE_PREFIX.length));
+        } catch {
+            this.showSharedListError('El enlace está incompleto o dañado. Pide que te lo envíen de nuevo.');
+            return;
+        }
+        if (text === null) {
+            this.showSharedListError('El enlace trae más datos de los que puede tener una lista compartida.');
+            return;
+        }
+
+        const shared = this.getShareableList(text);
+        if (shared.count === 0) {
+            this.showSharedListError('El enlace no trae ninguna ubicación válida de Google Maps.');
+            return;
+        }
+        this.sharedList = shared;
+        // Another tab may have saved a list after this one was opened
+        const currentLists = [this.elements.urlsTextarea.value, this.readSettings().list];
+        if (currentLists.some(list => this.wouldLoseLines(list, shared.list))) {
+            this.showSharedListPanel('Te compartieron una lista',
+                `Ubicaciones: ${shared.count}. Ya tienes una lista en este navegador: si la reemplazas, no podrás recuperarla.`, true);
+        } else {
+            this.loadSharedList();
+        }
+    }
+
+    wouldLoseLines(currentList, newList) {
+        const { list, linesWithKey, invalidLines } = this.getShareableList(currentList);
+        return linesWithKey + invalidLines > 0 || (list !== '' && list !== newList);
+    }
+
+    loadSharedList() {
+        if (!this.sharedList) return;
+        const { list, count } = this.sharedList;
+        this.hideShareResult();
+        this.elements.listMessage.classList.add('hidden');
+        this.elements.placeholder.textContent = INITIAL_PLACEHOLDER;
+        this.hideListAtOnce();
+        this.elements.urlsTextarea.value = list;
+        this.hasUnsavedList = !this.saveSettings({ list });
+
+        this.showSharedListPanel('Lista cargada', [
+            `Ubicaciones: ${count}.`,
+            this.getSharedListNextStep(),
+            "Los nombres son las respuestas: si no quieres verlos, no abras 'Ajustes y Carga de Datos'.",
+            this.hasUnsavedList ? 'Este navegador no pudo guardarla: no cierres ni recargues la página.' : ''
+        ].filter(Boolean).join(' '));
+    }
+
+    getSharedListNextStep() {
+        if (this.game?.isFinished) return 'Para jugar con ella, cierra los resultados.';
+        if (this.game) return 'La partida en curso sigue con la lista anterior.';
+        return "Para jugar, haz clic en 'Mostrar Ubicación Aleatoria' o abre 'Partida con puntaje'.";
+    }
+
+    /** Closes the panel without its animation, which would show the answers for a moment. */
+    hideListAtOnce() {
+        const { formContent } = this.elements;
+        formContent.style.transition = 'none';
+        this.collapseFormContent();
+        formContent.getBoundingClientRect();
+        formContent.style.transition = '';
+    }
+
+    showSharedListError(message) {
+        this.showSharedListPanel('No se pudo abrir la lista del enlace', `${message} Nada cambió en este navegador.`);
+    }
+
+    showSharedListPanel(heading, detail, isOffer = false) {
+        if (!isOffer) this.sharedList = null;
+        this.elements.sharedListHeading.textContent = heading;
+        this.elements.sharedListDetail.textContent = detail;
+        this.elements.loadSharedListButton.classList[isOffer ? 'remove' : 'add']('hidden');
+        this.elements.dismissSharedListButton.textContent = isOffer ? 'Conservar la mía' : 'Cerrar';
+        this.elements.sharedList.classList.remove('hidden');
+        this.elements.sharedList.focus();
+    }
+
+    dismissSharedList() {
+        this.sharedList = null;
+        this.elements.sharedList.classList.add('hidden');
+        // Not a button: a held Enter would press it
+        this.elements.pageTitle.focus({ preventScroll: true });
+        this.ignoreDoubleClick();
+    }
+
+    /** The page moves up when the panel closes, so a second click would land on another button and could start a draw. */
+    ignoreDoubleClick() {
+        const ignore = event => {
+            if (event.detail < 2) return;
+            event.preventDefault();
+            event.stopPropagation();
+        };
+        window.addEventListener('click', ignore, true);
+        setTimeout(() => window.removeEventListener('click', ignore, true), 500);
     }
 
     toggleFullscreen() {
