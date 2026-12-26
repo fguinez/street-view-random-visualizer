@@ -10,6 +10,14 @@ This project is deployed at Vercel: [street-view-random-visualizer.vercel.app](h
 
 Locations that share a name share its chance of being drawn. "Evitar repeticiones" skips the locations already revealed.
 
+### Play with a score
+Open "Partida con puntaje", write the players separated by commas, choose the number of rounds and click "Empezar partida". In each round everyone sees the same place and picks a name in turn, on the same device. The answer appears after the last pick, and each right one is worth a point.
+
+- Each round offers four names from the list, or fewer if the list has fewer. A list with a single name can only be played without a score.
+- Lines without a name are left out. If a URL has several names, the first one counts.
+- Places are not repeated within a game, and the last one is never played because it could be guessed by elimination. The list can therefore limit the number of rounds. Short lists still make late rounds easier: once a place has been revealed, players can rule it out.
+- The place's URL and the history are hidden until the answer. **Google's own label can still give the place away:** the game crops the top of the map, where the label usually is, but the label can still be seen in other parts of the map, in the map's own full screen, by opening the map in Google Maps, or with a screen reader. The browser's developer tools also show the URL.
+
 ## Run it locally
 There is nothing to install or build. Serve the folder and open http://localhost:8000:
 
@@ -29,7 +37,7 @@ They need Node.js and no other dependencies.
 ## What is stored in your browser
 The list and the "Evitar repeticiones" setting are saved in `localStorage`, under the key `street-view-random-visualizer`, and restored on the next visit. They stay in that browser; the site has no server that receives them.
 
-- **Not stored:** the history and which locations were already drawn. Reloading the page starts a new game.
+- **Not stored:** the history, which locations were already drawn, and the players and points of a game with a score. Reloading the page starts a new game.
 - **Never stored:** lines that contain a Google API key (`key=...`). They work until you reload or close the page, so keep your own copy.
 
 To erase everything, click "Borrar lista y ajustes" in the settings panel, or clear the site data in your browser.

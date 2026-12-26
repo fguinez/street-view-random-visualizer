@@ -53,11 +53,23 @@ class FakeElement {
     }
 
     click() {
-        this.listeners.click();
+        this.listeners.click({ detail: 1 });
     }
 
     focus() {
         this.focused = true;
+    }
+
+    scrollIntoView() {}
+
+    cloneNode() {
+        const clone = new FakeElement(this.tagName);
+        this.classes.forEach(name => clone.classes.add(name));
+        return clone;
+    }
+
+    replaceWith(node) {
+        this.replacement = node;
     }
 
     descendants() {
@@ -89,7 +101,7 @@ function toggleAvoidDuplicates(elements, checked) {
 }
 
 /** Loads app.js as the browser does (a classic script) and starts the app on a fake page. */
-function startApp({ list = '', random = () => 0, storage = fakeStorage(), confirm = () => true } = {}) {
+function startApp({ list = '', random = () => 0, storage = fakeStorage(), confirm = () => true, confetti = () => {} } = {}) {
     const elements = {};
     const math = Object.create(Math, { random: { value: random } });
     const document = {
@@ -100,7 +112,7 @@ function startApp({ list = '', random = () => 0, storage = fakeStorage(), confir
     };
     const windowListeners = {};
     const window = { addEventListener: (type, listener) => { windowListeners[type] = listener; } };
-    const context = vm.createContext({ document, window, URL, Math: math, confirm, confetti() {}, setTimeout() {} });
+    const context = vm.createContext({ document, window, URL, Math: math, confirm, confetti, setTimeout() {} });
     Object.defineProperty(context, 'localStorage', { get: typeof storage === 'function' ? storage : () => storage });
     const StreetViewApp = vm.runInContext(`${APP_SOURCE}\nStreetViewApp;`, context);
 
@@ -108,7 +120,7 @@ function startApp({ list = '', random = () => 0, storage = fakeStorage(), confir
     document.getElementById('streetViewFrame').classList.add('hidden');
     const app = new StreetViewApp();
     if (list) document.getElementById('urls').value = list;
-    return { app, elements, windowListeners };
+    return { app, document, elements, windowListeners };
 }
 
 /** Counts how often each URL is drawn when Math.random sweeps [0, 1) evenly for both picks. */
@@ -585,4 +597,403 @@ test('"Borrar lista y ajustes" changes nothing unless confirmed', () => {
 
     assert.equal(storage.items.get(STORAGE_KEY), saved);
     assert.equal(elements.urls.value, `${EMBED}a,Casa`);
+});
+
+/** Repeatable Math.random (mulberry32), so a failing seed can be run again. */
+function seededRandom(seed) {
+    let state = seed;
+    return () => {
+        state = (state + 0x6D2B79F5) | 0;
+        let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+        mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+        return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+const SEEDS = Array.from({ length: 50 }, (_, seed) => seed);
+const PLACES = ['Faro Lunar', 'Puerto Nube', 'Villa Trueno', 'Cerro Botón', 'Playa Tornillo', 'Valle Sopa'];
+const listOf = names => names.map((name, i) => `${EMBED}place${i},${name}`).join('\n');
+const submit = form => form.listeners.submit({ preventDefault() {} });
+const isHidden = element => element.classList.contains('hidden');
+
+function startGame({ list = listOf(PLACES), players = 'Ana, Beto', rounds = 3, seed = 1, avoidDuplicates = false, ...options } = {}) {
+    const page = startApp({ list, random: seededRandom(seed), ...options });
+    if (avoidDuplicates) toggleAvoidDuplicates(page.elements, true);
+    page.elements.playersInput.value = players;
+    page.elements.roundsInput.value = String(rounds);
+    submit(page.elements.gameSetupForm);
+    return page;
+}
+
+const optionTexts = elements => elements.guessOptions.children.map(option => option.textContent);
+const scoreRows = elements => elements.scoreRows.children.map(row => row.children.map(cell => cell.textContent));
+
+/** Answers for the player in turn, right or wrong. */
+function guess({ app, elements }, isRight) {
+    const { answer } = app.getCurrentRound();
+    const position = optionTexts(elements).findIndex(name => (name === answer) === isRight);
+    elements.guessOptions.children[position].children[0].checked = true;
+    submit(elements.guessForm);
+}
+
+test('each round offers four different names, with the answer once and in any position', () => {
+    const answerPositions = new Set();
+    for (const seed of SEEDS) {
+        const { app, elements } = startGame({ seed });
+        const options = optionTexts(elements);
+        const shownUrl = app.elements.streetViewFrame.src;
+        const expected = PLACES[Number(shownUrl.at(-1))];
+
+        assert.equal(options.length, 4, `seed ${seed}`);
+        assert.equal(new Set(options).size, 4, `seed ${seed}`);
+        assert.equal(options.filter(name => name === expected).length, 1, `seed ${seed}`);
+        answerPositions.add(options.indexOf(expected));
+    }
+    assert.equal(answerPositions.size, 4);
+});
+
+test('names that look the same are one option, and a URL with two names keeps the first', () => {
+    const list = [
+        `${EMBED}a,Faro Lunar`, `${EMBED}b,faro  lunar`, `${EMBED}c,Faro\u200b Lunar`, `${EMBED}a,Otro Nombre`,
+        `${EMBED}d,Puerto Nube`, `${EMBED}e`, `${EMBED}f,\u200b`, `${EMBED}g,\u3164`, `${EMBED}h,Faro\u034f Lunar\ufe0f`,
+        'https://google.com/maps/embed?pb=%64,Otro Nombre',
+    ].join('\n');
+    for (const seed of SEEDS) {
+        const { app, elements } = startGame({ list, seed, rounds: 10 });
+
+        assert.deepEqual(optionTexts(elements).sort(), ['Faro Lunar', 'Puerto Nube'], `seed ${seed}`);
+        assert.equal(app.game.totalRounds, 4);
+    }
+});
+
+for (const count of [2, 3]) {
+    test(`a list with ${count} names offers ${count} options`, () => {
+        const { elements } = startGame({ list: listOf(PLACES.slice(0, count)) });
+
+        assert.deepEqual(optionTexts(elements).sort(), PLACES.slice(0, count).sort());
+    });
+}
+
+test('a list with one name starts no game and can still be played without a score', () => {
+    const { app, elements } = startGame({ list: `${EMBED}a,Casa\n${EMBED}b,Casa` });
+    const message = elements.gameSetupMessage.textContent;
+
+    elements.randomButton.click();
+    elements.showNameButton.click();
+
+    assert.match(message, /al menos dos nombres distintos/);
+    assert.equal(app.game, null);
+    assert.equal(elements.selectedRealName.textContent, 'Casa');
+});
+
+test('an empty list asks for locations when starting a game', () => {
+    const { app, elements } = startGame({ list: '' });
+
+    assert.equal(app.game, null);
+    assert.match(elements.listMessage.textContent, /Aún no hay ubicaciones/);
+});
+
+test('players whose names look the same cannot start a game', () => {
+    const { app, elements } = startGame({ players: 'Ana, ana\u200b' });
+
+    assert.equal(app.game, null);
+    assert.match(elements.gameSetupMessage.textContent, /mismo nombre/);
+});
+
+test('nothing on the page gives the answer away before the last player picks', () => {
+    for (const seed of SEEDS) {
+        const page = startGame({ seed, rounds: 2 });
+        const { app, document, elements } = page;
+        const assertNoClues = () => {
+            const { answer } = app.getCurrentRound();
+            const url = app.elements.streetViewFrame.src;
+            const visible = Object.entries(elements).filter(([id]) => !['urls', 'historyList', 'scoreRows'].includes(id));
+            const texts = visible.map(([, element]) => element.textContent);
+
+            assert.ok(!texts.some(text => text.includes(url)), `seed ${seed}`);
+            assert.ok(!texts.some(text => text.includes(app.currentLocationFantasyName)), `seed ${seed}`);
+            assert.deepEqual(visible.filter(([, element]) => element.textContent.includes(answer)).map(([id]) => id),
+                ['guessOptions'], `seed ${seed}`);
+            const hiddenIds = ['urlDisplayContainer', 'historySection', 'nameDisplay', 'showNameButton', 'inputFormContainer', 'scoreTable'];
+            assert.deepEqual(hiddenIds.filter(id => !isHidden(elements[id])), [], `seed ${seed}`);
+            assert.deepEqual(['gamePanel', 'guessForm'].filter(id => isHidden(elements[id])), []);
+            assert.ok(isHidden(elements.nextRoundButton));
+            assert.ok(app.elements.streetViewFrame.classList.contains('zoomed-view'));
+            assert.ok(!app.elements.streetViewFrame.classList.contains('unzoomed-view'));
+            assert.equal(app.elements.streetViewFrame.title, undefined);
+            assert.equal(document.title, undefined);
+            const attributes = elements.guessOptions.children.map(option => JSON.stringify(
+                [option, ...option.descendants()].map(node => ({ ...node, children: null, classes: [...node.classes] }))));
+            assert.equal(new Set(attributes).size, 1, `seed ${seed}`);
+        };
+
+        assertNoClues();
+        guess(page, false);
+        assertNoClues();
+        guess(page, true);
+        elements.nextRoundButton.click();
+        assertNoClues();
+    }
+});
+
+test('the answer, the URL and the history appear after the last pick', () => {
+    const page = startGame();
+    const { app, elements } = page;
+    const { answer } = app.getCurrentRound();
+    guess(page, true);
+
+    guess(page, false);
+
+    assert.ok(elements.gameHeading.textContent.endsWith(`la respuesta es ${answer}`));
+    assert.ok(elements.selectedUrl.textContent.endsWith(app.elements.streetViewFrame.src));
+    assert.deepEqual(['urlDisplayContainer', 'historySection', 'scoreTable', 'nextRoundButton'].filter(id => isHidden(elements[id])), []);
+    assert.ok(isHidden(elements.guessForm));
+    assert.deepEqual(scoreRows(elements).map(([player, , points]) => [player, points]), [['Ana', '1'], ['Beto', '0']]);
+});
+
+test('a whole game rotates who starts, repeats no place and ends with the results', () => {
+    for (const seed of SEEDS) {
+        const page = startGame({ seed, rounds: 3 });
+        const { app, elements } = page;
+        const urls = [];
+        const starters = [];
+        for (let round = 0; round < 3; round++) {
+            urls.push(app.elements.streetViewFrame.src);
+            starters.push(app.getCurrentPlayer());
+            for (let turn = 0; turn < 2; turn++) guess(page, app.getCurrentPlayer() === 'Beto' || round === 0);
+            elements.nextRoundButton.click();
+        }
+
+        assert.deepEqual(starters, ['Ana', 'Beto', 'Ana']);
+        assert.equal(new Set(urls).size, 3, `seed ${seed}`);
+        assert.equal(elements.gameHeading.textContent, 'Ganó Beto');
+        assert.deepEqual(scoreRows(elements), [['1', 'Beto', '3'], ['2', 'Ana', '1']]);
+    }
+});
+
+test('a tie shares the first place', () => {
+    const page = startGame({ rounds: 1, players: 'Ana, Beto, Caro' });
+    guess(page, true);
+    guess(page, false);
+    guess(page, true);
+
+    page.elements.nextRoundButton.click();
+
+    assert.equal(page.elements.gameHeading.textContent, 'Empate: Ana, Caro');
+    assert.deepEqual(scoreRows(page.elements), [['1', 'Ana', '1'], ['1', 'Caro', '1'], ['3', 'Beto', '0']]);
+});
+
+test('confirming twice counts once and does not pick for the next player', () => {
+    const page = startGame({ rounds: 1 });
+    const { app, elements } = page;
+    guess(page, true);
+
+    submit(elements.guessForm);
+
+    assert.equal(app.getCurrentRound().guesses.size, 1);
+    guess(page, true);
+    submit(elements.guessForm);
+    assert.deepEqual(scoreRows(elements).map(row => row[2]), ['1', '1']);
+});
+
+test('the second click of a double click does not skip the answer', () => {
+    const page = startGame({ players: '' });
+    guess(page, true);
+
+    page.elements.nextRoundButton.listeners.click({ detail: 2 });
+
+    assert.equal(page.app.game.rounds.length, 1);
+});
+
+test('going back to an earlier place changes no score and keeps the next round working', () => {
+    const page = startGame({ players: 'Ana', rounds: 2 });
+    const { app, elements } = page;
+    const firstUrl = app.elements.streetViewFrame.src;
+    guess(page, true);
+
+    elements.historyList.children[0].descendants().find(node => node.tagName === 'button').click();
+    submit(elements.guessForm);
+    elements.showNameButton.click();
+    elements.nextRoundButton.click();
+
+    assert.equal(app.getScore('Ana'), 1);
+    assert.equal(elements.historyList.children.length, 1);
+    assert.notEqual(app.elements.streetViewFrame.src, firstUrl);
+    assert.ok(isHidden(elements.urlDisplayContainer));
+});
+
+test('a list with fewer places than rounds shortens the game and says so', () => {
+    const { app, elements } = startGame({ rounds: 50 });
+
+    assert.equal(app.game.totalRounds, 5);
+    assert.match(elements.gameDetail.textContent, /alcanza para 5 rondas/);
+});
+
+test('every round offers all the names that can still be the answer, up to four', () => {
+    const wrongNames = new Set();
+    for (const seed of SEEDS) {
+        const page = startGame({ seed, rounds: 5, players: 'Ana' });
+        const { app, elements } = page;
+        const revealed = [];
+        for (let round = 0; round < 5; round++) {
+            const { answer } = app.getCurrentRound();
+            const possible = optionTexts(elements).filter(name => !revealed.includes(name));
+            assert.equal(possible.length, Math.min(4, PLACES.length - round), `seed ${seed}`);
+            possible.filter(name => name !== answer).forEach(name => wrongNames.add(name));
+            revealed.push(answer);
+            guess(page, true);
+            elements.nextRoundButton.click();
+        }
+    }
+    assert.equal(wrongNames.size, PLACES.length);
+});
+
+test('each round uses a new iframe, so the Back button cannot change the place', () => {
+    const page = startGame({ players: 'Ana' });
+    const frame = page.app.elements.streetViewFrame;
+    guess(page, true);
+
+    page.elements.nextRoundButton.click();
+
+    assert.notEqual(page.app.elements.streetViewFrame, frame);
+    assert.equal(frame.replacement, page.app.elements.streetViewFrame);
+});
+
+test('the reveal is complete when the confetti script did not load', () => {
+    const page = startGame({ players: 'Ana', confetti: undefined });
+
+    guess(page, true);
+
+    assert.equal(page.elements.historyList.children.length, 1);
+    assert.ok(page.app.elements.streetViewFrame.classList.contains('unzoomed-view'));
+});
+
+test('hidden elements stay hidden when Tailwind does not load', () => {
+    const styles = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+
+    assert.match(styles, /^\.hidden \{\s*display: none;/m);
+});
+
+test('starting again during a game does not restart it', () => {
+    const { app, elements } = startGame();
+    const { game } = app;
+
+    submit(elements.gameSetupForm);
+
+    assert.equal(app.game, game);
+});
+
+test('"Evitar repeticiones" leaves out the places already revealed', () => {
+    const { app, elements } = startApp({ list: listOf(PLACES), random: seededRandom(1) });
+    toggleAvoidDuplicates(elements, true);
+    elements.randomButton.click();
+    elements.showNameButton.click();
+    const revealedUrl = elements.streetViewFrame.src;
+
+    submit(elements.gameSetupForm);
+
+    assert.equal(app.game.remaining.length, 4);
+    assert.ok(![app.elements.streetViewFrame.src, ...app.game.remaining.map(loc => loc.url)].includes(revealedUrl));
+});
+
+test('ending early drops the unanswered round without revealing it', () => {
+    const page = startGame();
+    const { app, elements } = page;
+    guess(page, true);
+    guess(page, false);
+    elements.nextRoundButton.click();
+    guess(page, true);
+
+    elements.endGameButton.click();
+
+    assert.deepEqual(scoreRows(elements), [['1', 'Ana', '1'], ['2', 'Beto', '0']]);
+    assert.ok(isHidden(app.elements.streetViewFrame));
+    elements.nextRoundButton.click();
+    elements.showNameButton.click();
+    assert.equal(elements.historyList.children.length, 1);
+});
+
+test('closing the results returns to the mode without a score', () => {
+    const page = startGame({ players: 'Ana', rounds: 1 });
+    const { app, elements } = page;
+    guess(page, true);
+    elements.nextRoundButton.click();
+
+    elements.nextRoundButton.click();
+
+    assert.equal(app.game, null);
+    assert.ok(isHidden(elements.gamePanel));
+    assert.deepEqual(['inputFormContainer', 'gameSetup', 'showNameButton', 'historySection'].filter(id => isHidden(elements[id])), []);
+    elements.randomButton.click();
+    assert.ok(!isHidden(elements.urlDisplayContainer));
+});
+
+test('HTML in the names of places and players is shown as text during a game', () => {
+    const page = startGame({ list: `${EMBED}a,${HTML_NAME}\n${EMBED}b,<b>Casa</b>`, players: HTML_NAME, rounds: 1 });
+    const { elements } = page;
+    const options = optionTexts(elements);
+    guess(page, true);
+    elements.nextRoundButton.click();
+
+    const nodes = Object.values(elements).flatMap(node => [node, ...node.descendants()]);
+    assert.deepEqual(nodes.filter(node => node.innerHTML !== ''), []);
+    assert.deepEqual(options.sort(), ['<b>Casa</b>', HTML_NAME]);
+    assert.equal(scoreRows(elements)[0][1], HTML_NAME);
+});
+
+test('a game is not stored, so a reload starts without one', () => {
+    const storage = fakeStorage();
+    const page = startGame({ storage });
+    guess(page, true);
+
+    const { app } = startApp({ storage });
+
+    assert.equal(storage.items.size, 0);
+    assert.equal(app.game, null);
+    assert.match(PAGE_SOURCE, /La partida no se guarda/);
+});
+
+test('a list erased from another tab during a game is explained when the game closes', () => {
+    const page = startGame({ players: 'Ana', rounds: 2 });
+    const { elements, windowListeners } = page;
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    for (let round = 0; round < 2; round++) {
+        guess(page, true);
+        elements.nextRoundButton.click();
+    }
+    elements.nextRoundButton.click();
+
+    assert.equal(elements.urls.value, '');
+    assert.ok(!isHidden(elements.inputFormContainer));
+    assert.ok(!isHidden(elements.listMessage));
+    assert.match(elements.listMessage.textContent, /desde otra pestaña/);
+});
+
+test('a game does not start when "Evitar repeticiones" leaves a single possible answer', () => {
+    const { app, elements } = startApp({ list: listOf(PLACES.slice(0, 2)), random: seededRandom(1) });
+    toggleAvoidDuplicates(elements, true);
+    elements.randomButton.click();
+    elements.showNameButton.click();
+
+    submit(elements.gameSetupForm);
+
+    assert.equal(app.game, null);
+    assert.match(elements.gameSetupMessage.textContent, /menos de dos nombres distintos por revelar/);
+});
+
+test('the warning about a list that could not be saved is still there after a game', () => {
+    const storage = { ...fakeStorage(), setItem() { throw new Error('QuotaExceededError'); } };
+    const page = startApp({ list: listOf(PLACES), random: seededRandom(1), storage });
+    const { elements } = page;
+    elements.urls.listeners.input();
+    elements.roundsInput.value = '1';
+    submit(elements.gameSetupForm);
+    guess(page, true);
+
+    elements.nextRoundButton.click();
+    elements.nextRoundButton.click();
+
+    assert.ok(!isHidden(elements.listMessage));
+    assert.match(elements.listMessage.textContent, /no pudo guardar/);
 });
