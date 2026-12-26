@@ -1211,6 +1211,38 @@ test('a link opened during a game leaves the game and its answers as they were',
     assert.match(elements.sharedListDetail.textContent, /sigue con la lista anterior/);
 });
 
+test('a link opened on the results screen says to close them, and sharing comes back after the game', async () => {
+    const page = startGame({ players: 'Ana', rounds: 1 });
+    const { elements } = page;
+    guess(page, true);
+    elements.nextRoundButton.click();
+
+    await openLink(page, linkTo(`${EMBED}z,Isla Secreta`));
+    elements.loadSharedListButton.click();
+    const detail = elements.sharedListDetail.textContent;
+    elements.nextRoundButton.click();
+
+    assert.match(detail, /cierra los resultados/);
+    assert.ok(!/Mostrar Ubicación Aleatoria/.test(detail));
+    assert.ok(!isHidden(elements.shareSetup));
+});
+
+test('replacing or erasing the list removes the link to the old one', async () => {
+    const page = startApp({ list: `${EMBED}a,Casa`, globals: { navigator: {} } });
+    const { elements } = page;
+
+    await share(page, []);
+    await openLink(page, linkTo(`${EMBED}b,Plaza`));
+    elements.loadSharedListButton.click();
+    const linkAfterReplacing = elements.shareLink.value;
+    await share(page, []);
+    elements.clearSettingsButton.click();
+
+    assert.equal(linkAfterReplacing, '');
+    assert.equal(elements.shareLink.value, '');
+    assert.ok(isHidden(elements.shareLinkField));
+});
+
 test('a list that could not be saved still loads, and the page says so', async () => {
     const page = startApp({ storage: BROKEN_STORAGES.full });
 

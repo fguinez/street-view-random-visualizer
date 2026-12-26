@@ -8,7 +8,7 @@ const INITIAL_PLACEHOLDER = 'La ubicación aleatoria de Street View aparecerá a
 const SHARE_PREFIX = '#lista=';
 /** Discord's limit for a message without a subscription, the strictest among common messaging apps. */
 const MAX_LINK_LENGTH = 2000;
-/** Far above what fits in a link of that length, so only a decompression bomb reaches it. */
+/** Far above any realistic list that fits in a link; stops decompression bombs. */
 const MAX_SHARED_BYTES = 64 * 1024;
 
 class StreetViewApp {
@@ -1024,12 +1024,16 @@ class StreetViewApp {
 
         this.showSharedListPanel('Lista cargada', [
             `Ubicaciones: ${count}.`,
-            this.game && !this.game.isFinished
-                ? 'La partida en curso sigue con la lista anterior.'
-                : "Para jugar, haz clic en 'Mostrar Ubicación Aleatoria' o abre 'Partida con puntaje'.",
+            this.getSharedListNextStep(),
             "Los nombres son las respuestas: si no quieres verlos, no abras 'Ajustes y Carga de Datos'.",
             this.hasUnsavedList ? 'Este navegador no pudo guardarla: no cierres ni recargues la página.' : ''
         ].filter(Boolean).join(' '));
+    }
+
+    getSharedListNextStep() {
+        if (this.game?.isFinished) return 'Para jugar con ella, cierra los resultados.';
+        if (this.game) return 'La partida en curso sigue con la lista anterior.';
+        return "Para jugar, haz clic en 'Mostrar Ubicación Aleatoria' o abre 'Partida con puntaje'.";
     }
 
     /** Closes the panel without its animation, which would show the answers for a moment. */
