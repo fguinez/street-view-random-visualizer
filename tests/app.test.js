@@ -1220,6 +1220,30 @@ test('a list that could not be saved still loads, and the page says so', async (
     assert.match(page.elements.sharedListDetail.textContent, /no pudo guardarla/);
 });
 
+test('a shared list that could not be saved stays when another tab erases, as it has no other copy', async () => {
+    const { app, elements, windowListeners, location } = startApp({ storage: BROKEN_STORAGES.full });
+    await openLink({ app, location }, WHOLE_LINK);
+
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(elements.urls.value, `${EMBED}a,Casa\n${EMBED}b,Plaza`);
+});
+
+test('a shared list that was saved is erased from another tab, even if the list it replaced was not saved', async () => {
+    const storage = fakeStorage();
+    const { setItem } = storage;
+    const page = startApp({ storage });
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    type(page.elements, `${EMBED}c,Puerto`);
+    storage.setItem = setItem;
+    await openLink(page, WHOLE_LINK);
+    page.elements.loadSharedListButton.click();
+
+    page.windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(page.elements.urls.value, '');
+});
+
 test('the page warns that anyone with the link can read the list', () => {
     assert.match(PAGE_SOURCE, /Cualquier persona que tenga el enlace puede leer los nombres y los lugares/);
 });

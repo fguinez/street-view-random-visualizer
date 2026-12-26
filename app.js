@@ -1020,7 +1020,7 @@ class StreetViewApp {
         this.elements.placeholder.textContent = INITIAL_PLACEHOLDER;
         this.hideListAtOnce();
         this.elements.urlsTextarea.value = list;
-        const isSaved = this.saveSettings({ list });
+        this.hasUnsavedList = !this.saveSettings({ list });
 
         this.showSharedListPanel('Lista cargada', [
             `Ubicaciones: ${count}.`,
@@ -1028,7 +1028,7 @@ class StreetViewApp {
                 ? 'La partida en curso sigue con la lista anterior.'
                 : "Para jugar, haz clic en 'Mostrar Ubicación Aleatoria' o abre 'Partida con puntaje'.",
             "Los nombres son las respuestas: si no quieres verlos, no abras 'Ajustes y Carga de Datos'.",
-            isSaved ? '' : 'Este navegador no pudo guardarla: no cierres ni recargues la página.'
+            this.hasUnsavedList ? 'Este navegador no pudo guardarla: no cierres ni recargues la página.' : ''
         ].filter(Boolean).join(' '));
     }
 
