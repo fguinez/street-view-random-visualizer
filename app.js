@@ -307,6 +307,7 @@ class StreetViewApp {
     showRandomLocation() {
         // Reset state
         this.resetLocationState();
+        this.elements.listMessage.classList.add('hidden');
         
         const urlsInput = this.elements.urlsTextarea.value;
         const allLocations = this.parseLocationData(urlsInput);
@@ -364,7 +365,6 @@ class StreetViewApp {
         this.elements.streetViewFrame.classList.add('zoomed-view');
         this.elements.streetViewFrame.classList.remove('unzoomed-view');
         this.elements.nameDisplay.classList.add('hidden');
-        this.elements.listMessage.classList.add('hidden');
     }
 
     setCurrentLocation(location, fantasyName) {
@@ -592,8 +592,8 @@ class StreetViewApp {
         }
 
         const remaining = this.filterAvailableLocations(playable);
-        if (remaining.length === 0) {
-            this.showGameSetupMessage("Ya se revelaron todas las ubicaciones con nombre. Desactiva 'Evitar repeticiones' o agrega nuevas ubicaciones.");
+        if (new Set(remaining.map(loc => loc.name)).size < 2) {
+            this.showGameSetupMessage("Quedan menos de dos nombres distintos por revelar. Desactiva 'Evitar repeticiones' o agrega nuevas ubicaciones.");
             return;
         }
 
@@ -611,14 +611,13 @@ class StreetViewApp {
             remaining,
             requestedRounds,
             // The last place left would have no other possible name next to it
-            totalRounds: Math.min(requestedRounds, Math.max(1, remaining.length - 1)),
+            totalRounds: Math.min(requestedRounds, remaining.length - 1),
             rounds: [],
             isFinished: false
         };
         this.elements.inputFormContainer.classList.add('hidden');
         this.elements.gameSetup.classList.add('hidden');
         this.elements.showNameButton.classList.add('hidden');
-        this.elements.listMessage.classList.add('hidden');
         this.elements.gamePanel.classList.remove('hidden');
         this.startRound();
     }

@@ -952,3 +952,48 @@ test('a game is not stored, so a reload starts without one', () => {
     assert.equal(app.game, null);
     assert.match(PAGE_SOURCE, /La partida no se guarda/);
 });
+
+test('a list erased from another tab during a game is explained when the game closes', () => {
+    const page = startGame({ players: 'Ana', rounds: 2 });
+    const { elements, windowListeners } = page;
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    for (let round = 0; round < 2; round++) {
+        guess(page, true);
+        elements.nextRoundButton.click();
+    }
+    elements.nextRoundButton.click();
+
+    assert.equal(elements.urls.value, '');
+    assert.ok(!isHidden(elements.inputFormContainer));
+    assert.ok(!isHidden(elements.listMessage));
+    assert.match(elements.listMessage.textContent, /desde otra pestaña/);
+});
+
+test('a game does not start when "Evitar repeticiones" leaves a single possible answer', () => {
+    const { app, elements } = startApp({ list: listOf(PLACES.slice(0, 2)), random: seededRandom(1) });
+    toggleAvoidDuplicates(elements, true);
+    elements.randomButton.click();
+    elements.showNameButton.click();
+
+    submit(elements.gameSetupForm);
+
+    assert.equal(app.game, null);
+    assert.match(elements.gameSetupMessage.textContent, /menos de dos nombres distintos por revelar/);
+});
+
+test('the warning about a list that could not be saved is still there after a game', () => {
+    const storage = { ...fakeStorage(), setItem() { throw new Error('QuotaExceededError'); } };
+    const page = startApp({ list: listOf(PLACES), random: seededRandom(1), storage });
+    const { elements } = page;
+    elements.urls.listeners.input();
+    elements.roundsInput.value = '1';
+    submit(elements.gameSetupForm);
+    guess(page, true);
+
+    elements.nextRoundButton.click();
+    elements.nextRoundButton.click();
+
+    assert.ok(!isHidden(elements.listMessage));
+    assert.match(elements.listMessage.textContent, /no pudo guardar/);
+});
