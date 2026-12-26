@@ -575,6 +575,21 @@ for (const key of [STORAGE_KEY, null]) {
     });
 }
 
+test('erasing in another tab keeps the list this tab could not save', () => {
+    const storage = fakeStorage();
+    const { elements, windowListeners } = startApp({ storage });
+    type(elements, `${EMBED}a,Casa`);
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    const unsavedList = `${EMBED}a,Casa\n${EMBED}b,Plaza`;
+    type(elements, unsavedList);
+    storage.items.clear();
+
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(elements.urls.value, unsavedList);
+    assert.match(elements.listMessage.textContent, /no pudo guardar/);
+});
+
 const UNRELATED_STORAGE_EVENTS = {
     'another tab saves its list': { key: STORAGE_KEY, newValue: '{"list":""}' },
     'another key is erased': { key: 'other', newValue: null },
@@ -1196,6 +1211,38 @@ test('a link opened during a game leaves the game and its answers as they were',
     assert.match(elements.sharedListDetail.textContent, /sigue con la lista anterior/);
 });
 
+test('a link opened on the results screen says to close them, and sharing comes back after the game', async () => {
+    const page = startGame({ players: 'Ana', rounds: 1 });
+    const { elements } = page;
+    guess(page, true);
+    elements.nextRoundButton.click();
+
+    await openLink(page, linkTo(`${EMBED}z,Isla Secreta`));
+    elements.loadSharedListButton.click();
+    const detail = elements.sharedListDetail.textContent;
+    elements.nextRoundButton.click();
+
+    assert.match(detail, /cierra los resultados/);
+    assert.ok(!/Mostrar Ubicación Aleatoria/.test(detail));
+    assert.ok(!isHidden(elements.shareSetup));
+});
+
+test('replacing or erasing the list removes the link to the old one', async () => {
+    const page = startApp({ list: `${EMBED}a,Casa`, globals: { navigator: {} } });
+    const { elements } = page;
+
+    await share(page, []);
+    await openLink(page, linkTo(`${EMBED}b,Plaza`));
+    elements.loadSharedListButton.click();
+    const linkAfterReplacing = elements.shareLink.value;
+    await share(page, []);
+    elements.clearSettingsButton.click();
+
+    assert.equal(linkAfterReplacing, '');
+    assert.equal(elements.shareLink.value, '');
+    assert.ok(isHidden(elements.shareLinkField));
+});
+
 test('a list that could not be saved still loads, and the page says so', async () => {
     const page = startApp({ storage: BROKEN_STORAGES.full });
 
@@ -1203,6 +1250,30 @@ test('a list that could not be saved still loads, and the page says so', async (
 
     assert.equal(page.elements.urls.value, `${EMBED}a,Casa\n${EMBED}b,Plaza`);
     assert.match(page.elements.sharedListDetail.textContent, /no pudo guardarla/);
+});
+
+test('a shared list that could not be saved stays when another tab erases, as it has no other copy', async () => {
+    const { app, elements, windowListeners, location } = startApp({ storage: BROKEN_STORAGES.full });
+    await openLink({ app, location }, WHOLE_LINK);
+
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(elements.urls.value, `${EMBED}a,Casa\n${EMBED}b,Plaza`);
+});
+
+test('a shared list that was saved is erased from another tab, even if the list it replaced was not saved', async () => {
+    const storage = fakeStorage();
+    const { setItem } = storage;
+    const page = startApp({ storage });
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    type(page.elements, `${EMBED}c,Puerto`);
+    storage.setItem = setItem;
+    await openLink(page, WHOLE_LINK);
+    page.elements.loadSharedListButton.click();
+
+    page.windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    assert.equal(page.elements.urls.value, '');
 });
 
 test('the page warns that anyone with the link can read the list', () => {
@@ -1225,6 +1296,7 @@ test('loading a shared list closes the settings panel, because the names are the
 
     assert.ok(page.elements.formContent.classList.contains('collapsed'));
     assert.match(page.elements.placeholder.textContent, /aparecerá aquí/);
+    assert.ok(isHidden(page.elements.listMessage));
 });
 
 test('opening your own link asks nothing, even if the list was written with spaces', async () => {
@@ -1260,4 +1332,49 @@ test('the second click of a double click neither closes the result nor reaches w
 
     assert.ok(wasOpen);
     assert.deepEqual(blocked, [2]);
+});
+
+test('a list erased from another tab during a game is explained when the game closes', () => {
+    const page = startGame({ players: 'Ana', rounds: 2 });
+    const { elements, windowListeners } = page;
+    windowListeners.storage({ key: STORAGE_KEY, newValue: null });
+
+    for (let round = 0; round < 2; round++) {
+        guess(page, true);
+        elements.nextRoundButton.click();
+    }
+    elements.nextRoundButton.click();
+
+    assert.equal(elements.urls.value, '');
+    assert.ok(!isHidden(elements.inputFormContainer));
+    assert.ok(!isHidden(elements.listMessage));
+    assert.match(elements.listMessage.textContent, /desde otra pestaña/);
+});
+
+test('a game does not start when "Evitar repeticiones" leaves a single possible answer', () => {
+    const { app, elements } = startApp({ list: listOf(PLACES.slice(0, 2)), random: seededRandom(1) });
+    toggleAvoidDuplicates(elements, true);
+    elements.randomButton.click();
+    elements.showNameButton.click();
+
+    submit(elements.gameSetupForm);
+
+    assert.equal(app.game, null);
+    assert.match(elements.gameSetupMessage.textContent, /menos de dos nombres distintos por revelar/);
+});
+
+test('the warning about a list that could not be saved is still there after a game', () => {
+    const storage = { ...fakeStorage(), setItem() { throw new Error('QuotaExceededError'); } };
+    const page = startApp({ list: listOf(PLACES), random: seededRandom(1), storage });
+    const { elements } = page;
+    elements.urls.listeners.input();
+    elements.roundsInput.value = '1';
+    submit(elements.gameSetupForm);
+    guess(page, true);
+
+    elements.nextRoundButton.click();
+    elements.nextRoundButton.click();
+
+    assert.ok(!isHidden(elements.listMessage));
+    assert.match(elements.listMessage.textContent, /no pudo guardar/);
 });

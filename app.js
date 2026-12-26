@@ -8,7 +8,7 @@ const INITIAL_PLACEHOLDER = 'La ubicación aleatoria de Street View aparecerá a
 const SHARE_PREFIX = '#lista=';
 /** Discord's limit for a message without a subscription, the strictest among common messaging apps. */
 const MAX_LINK_LENGTH = 2000;
-/** Far above what fits in a link of that length, so only a decompression bomb reaches it. */
+/** Far above any realistic list that fits in a link; stops decompression bombs. */
 const MAX_SHARED_BYTES = 64 * 1024;
 
 class StreetViewApp {
@@ -22,6 +22,7 @@ class StreetViewApp {
         this.avoidDuplicates = false;
         this.game = null;
         this.sharedList = null;
+        this.hasUnsavedList = false;
 
         // Fantasy name generation data
         this.fantasyAdjectives = [
@@ -196,7 +197,8 @@ class StreetViewApp {
         const lines = this.elements.urlsTextarea.value.split('\n');
         const safeLines = lines.filter(line => !this.hasApiKey(line));
 
-        if (!this.saveSettings({ list: safeLines.join('\n') })) {
+        this.hasUnsavedList = !this.saveSettings({ list: safeLines.join('\n') });
+        if (this.hasUnsavedList) {
             this.showSaveFailedMessage();
         } else if (safeLines.length < lines.length) {
             this.showListMessage("Las líneas con una clave de API (key=...) se pueden usar ahora, pero no se guardan. Guarda una copia aparte.");
@@ -234,10 +236,12 @@ class StreetViewApp {
         this.avoidDuplicates = false;
     }
 
-    /** Drops what this tab would save again; lines with an API key stay, as they have no other copy. */
+    /** Drops what this tab would save again; text that was never saved stays, as it has no other copy. */
     handleClearedInAnotherTab() {
         const list = this.elements.urlsTextarea.value;
-        const unsavedLines = list.split('\n').filter(line => this.hasApiKey(line)).join('\n');
+        const unsavedLines = this.hasUnsavedList
+            ? list
+            : list.split('\n').filter(line => this.hasApiKey(line)).join('\n');
         if (list === unsavedLines && !this.avoidDuplicates) return;
 
         this.resetSettings(unsavedLines);
@@ -342,6 +346,7 @@ class StreetViewApp {
     showRandomLocation() {
         // Reset state
         this.resetLocationState();
+        this.elements.listMessage.classList.add('hidden');
         
         const urlsInput = this.elements.urlsTextarea.value;
         const allLocations = this.parseLocationData(urlsInput);
@@ -399,7 +404,6 @@ class StreetViewApp {
         this.elements.streetViewFrame.classList.add('zoomed-view');
         this.elements.streetViewFrame.classList.remove('unzoomed-view');
         this.elements.nameDisplay.classList.add('hidden');
-        this.elements.listMessage.classList.add('hidden');
     }
 
     setCurrentLocation(location, fantasyName) {
@@ -627,8 +631,8 @@ class StreetViewApp {
         }
 
         const remaining = this.filterAvailableLocations(playable);
-        if (remaining.length === 0) {
-            this.showGameSetupMessage("Ya se revelaron todas las ubicaciones con nombre. Desactiva 'Evitar repeticiones' o agrega nuevas ubicaciones.");
+        if (new Set(remaining.map(loc => loc.name)).size < 2) {
+            this.showGameSetupMessage("Quedan menos de dos nombres distintos por revelar. Desactiva 'Evitar repeticiones' o agrega nuevas ubicaciones.");
             return;
         }
 
@@ -646,7 +650,7 @@ class StreetViewApp {
             remaining,
             requestedRounds,
             // The last place left would have no other possible name next to it
-            totalRounds: Math.min(requestedRounds, Math.max(1, remaining.length - 1)),
+            totalRounds: Math.min(requestedRounds, remaining.length - 1),
             rounds: [],
             isFinished: false
         };
@@ -654,7 +658,6 @@ class StreetViewApp {
         this.elements.gameSetup.classList.add('hidden');
         this.elements.shareSetup.classList.add('hidden');
         this.elements.showNameButton.classList.add('hidden');
-        this.elements.listMessage.classList.add('hidden');
         this.elements.gamePanel.classList.remove('hidden');
         this.startRound();
     }
@@ -1017,16 +1020,20 @@ class StreetViewApp {
         this.elements.placeholder.textContent = INITIAL_PLACEHOLDER;
         this.hideListAtOnce();
         this.elements.urlsTextarea.value = list;
-        const isSaved = this.saveSettings({ list });
+        this.hasUnsavedList = !this.saveSettings({ list });
 
         this.showSharedListPanel('Lista cargada', [
             `Ubicaciones: ${count}.`,
-            this.game && !this.game.isFinished
-                ? 'La partida en curso sigue con la lista anterior.'
-                : "Para jugar, haz clic en 'Mostrar Ubicación Aleatoria' o abre 'Partida con puntaje'.",
+            this.getSharedListNextStep(),
             "Los nombres son las respuestas: si no quieres verlos, no abras 'Ajustes y Carga de Datos'.",
-            isSaved ? '' : 'Este navegador no pudo guardarla: no cierres ni recargues la página.'
+            this.hasUnsavedList ? 'Este navegador no pudo guardarla: no cierres ni recargues la página.' : ''
         ].filter(Boolean).join(' '));
+    }
+
+    getSharedListNextStep() {
+        if (this.game?.isFinished) return 'Para jugar con ella, cierra los resultados.';
+        if (this.game) return 'La partida en curso sigue con la lista anterior.';
+        return "Para jugar, haz clic en 'Mostrar Ubicación Aleatoria' o abre 'Partida con puntaje'.";
     }
 
     /** Closes the panel without its animation, which would show the answers for a moment. */
