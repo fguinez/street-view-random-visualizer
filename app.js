@@ -2,6 +2,7 @@
 
 const UNNAMED_LOCATION_LABEL = 'Nombre no disponible';
 const GOOGLE_MAPS_HOSTS = ['www.google.com', 'google.com', 'maps.google.com'];
+const STORAGE_KEY = 'street-view-random-visualizer';
 
 class StreetViewApp {
     constructor() {
@@ -12,6 +13,7 @@ class StreetViewApp {
         this.isCurrentLocationInHistory = false;
         this.locationHistory = [];
         this.avoidDuplicates = false;
+        this.hasUnsavedList = false;
 
         // Fantasy name generation data
         this.fantasyAdjectives = [
@@ -38,6 +40,7 @@ class StreetViewApp {
 
         this.initializeElements();
         this.attachEventListeners();
+        this.restoreSettings();
     }
 
     initializeElements() {
@@ -45,6 +48,7 @@ class StreetViewApp {
         this.elements = {
             urlsTextarea: document.getElementById('urls'),
             listMessage: document.getElementById('listMessage'),
+            clearSettingsButton: document.getElementById('clearSettingsButton'),
             randomButton: document.getElementById('randomButton'),
             streetViewFrame: document.getElementById('streetViewFrame'),
             placeholder: document.getElementById('placeholder'),
@@ -76,10 +80,112 @@ class StreetViewApp {
         this.elements.fullscreenButton.addEventListener('click', () => this.toggleFullscreen());
         this.elements.avoidDuplicatesToggle.addEventListener('change', (event) => {
             this.avoidDuplicates = event.target.checked;
+            if (!this.saveSettings({ avoidDuplicates: this.avoidDuplicates })) this.showSaveFailedMessage();
+        });
+        this.elements.urlsTextarea.addEventListener('input', () => this.saveList());
+        this.elements.clearSettingsButton.addEventListener('click', () => this.clearSettings());
+
+        // Another tab erased the stored settings (key is null when it erased the whole storage)
+        window.addEventListener('storage', ({ key, newValue }) => {
+            if ((key === STORAGE_KEY || key === null) && newValue === null) this.handleClearedInAnotherTab();
         });
 
         // Fullscreen change detection
         document.addEventListener('fullscreenchange', () => this.handleFullscreenChange());
+    }
+
+    /** Returns the saved settings; anything missing, unreadable or of the wrong type becomes its default. */
+    readSettings() {
+        let saved = null;
+        try {
+            saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        } catch {
+            // Storage is disabled or its content is corrupt
+        }
+        return {
+            list: typeof saved?.list === 'string' ? saved.list : '',
+            avoidDuplicates: saved?.avoidDuplicates === true
+        };
+    }
+
+    /** Merges the changes into what is stored, so a stale tab only overwrites what it edits. */
+    saveSettings(changes) {
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.readSettings(), ...changes }));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    restoreSettings() {
+        const { list, avoidDuplicates } = this.readSettings();
+        this.elements.urlsTextarea.value = list;
+        this.elements.avoidDuplicatesToggle.checked = avoidDuplicates;
+        this.avoidDuplicates = avoidDuplicates;
+    }
+
+    saveList() {
+        const lines = this.elements.urlsTextarea.value.split('\n');
+        const safeLines = lines.filter(line => !this.hasApiKey(line));
+
+        this.hasUnsavedList = !this.saveSettings({ list: safeLines.join('\n') });
+        if (this.hasUnsavedList) {
+            this.showSaveFailedMessage();
+        } else if (safeLines.length < lines.length) {
+            this.showListMessage("Las líneas con una clave de API (key=...) se pueden usar ahora, pero no se guardan. Guarda una copia aparte.");
+        } else {
+            this.elements.listMessage.classList.add('hidden');
+        }
+    }
+
+    /** Detects Google API keys, even when the parameter name is percent-encoded. */
+    hasApiKey(line) {
+        const decoded = line
+            .replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+            .replace(/\s/g, '');
+        return /(^|[?&;])key=/i.test(decoded) || decoded.includes('AIza');
+    }
+
+    clearSettings() {
+        if (!confirm('¿Borrar toda la lista, incluidas las líneas no guardadas, y los ajustes?')) return;
+
+        try {
+            localStorage.removeItem(STORAGE_KEY);
+        } catch {
+            // Storage is disabled, so there is nothing to erase
+        }
+        this.resetSettings();
+        this.elements.listMessage.classList.add('hidden');
+    }
+
+    resetSettings(list = '') {
+        this.elements.urlsTextarea.value = list;
+        this.elements.avoidDuplicatesToggle.checked = false;
+        this.avoidDuplicates = false;
+    }
+
+    /** Drops what this tab would save again; text that was never saved stays, as it has no other copy. */
+    handleClearedInAnotherTab() {
+        const list = this.elements.urlsTextarea.value;
+        const unsavedLines = this.hasUnsavedList
+            ? list
+            : list.split('\n').filter(line => this.hasApiKey(line)).join('\n');
+        if (list === unsavedLines && !this.avoidDuplicates) return;
+
+        this.resetSettings(unsavedLines);
+        this.showListMessage('La lista y los ajustes se borraron desde otra pestaña.');
+        this.expandFormContent();
+    }
+
+    showSaveFailedMessage() {
+        this.showListMessage("Este navegador no pudo guardar los últimos cambios. Guarda una copia de tu lista antes de recargar o cerrar la página.");
+    }
+
+    showListMessage(message) {
+        // Rewriting the same text would make screen readers repeat the alert on every keystroke
+        if (this.elements.listMessage.textContent !== message) this.elements.listMessage.textContent = message;
+        this.elements.listMessage.classList.remove('hidden');
     }
 
     expandFormContent() {
@@ -255,8 +361,7 @@ class StreetViewApp {
         this.showPlaceholderMessage(message);
 
         // Opening the panel can push the placeholder off screen, so the message is repeated next to the list
-        this.elements.listMessage.textContent = message;
-        this.elements.listMessage.classList.remove('hidden');
+        this.showListMessage(message);
         this.expandFormContent();
         this.elements.urlsTextarea.focus();
     }
