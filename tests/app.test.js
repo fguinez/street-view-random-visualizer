@@ -1296,6 +1296,7 @@ test('loading a shared list closes the settings panel, because the names are the
 
     assert.ok(page.elements.formContent.classList.contains('collapsed'));
     assert.match(page.elements.placeholder.textContent, /aparecerá aquí/);
+    assert.ok(isHidden(page.elements.listMessage));
 });
 
 test('opening your own link asks nothing, even if the list was written with spaces', async () => {
